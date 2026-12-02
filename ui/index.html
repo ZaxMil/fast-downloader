@@ -2749,6 +2749,74 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
  .compact-header-action {transition:none !important;animation:none !important;}
 }
 /* COMPACT-DESKTOP-CSS-END */
+
+/* FluxGet brand palette — color declarations only; preserve all UI geometry and behavior. */
+:root[data-theme="light"] {
+  --bg-base:#F4F8FF; --bg-sidebar:#FFFFFF; --bg-surface:#FFFFFF;
+  --bg-surface-hover:#EAF2FF; --bg-input:#F5FAFF;
+  --border-color:#D4E1F3; --border-subtle:#E5EDF8;
+  --text-main:#101D3B; --text-muted:#405778; --text-dim:#516887;
+  --emerald:#0056C9; --emerald-glow:rgba(0,107,255,.15); --emerald-dark:#DCEAFF;
+  --cyan:#006BCE; --cyan-glow:rgba(0,107,206,.15); --blue:#006BFF;
+  --flux-accent:#0056C9; --flux-tint:#E5F0FF; --flux-tint-strong:#D4E6FF;
+  --flux-progress-end:#0079CC; --flux-success:#087A50; --flux-success-bg:#E7F7EF;
+  --flux-success-border:#A8DCC4;
+}
+:root:not([data-theme="light"]) {
+  --bg-base:#080F2E; --bg-sidebar:#0C1636; --bg-surface:#111C42;
+  --bg-surface-hover:#182952; --bg-input:#0D1837;
+  --border-color:#24365C; --border-subtle:#1C2B4E;
+  --text-main:#F5FAFF; --text-muted:#B5C8E6; --text-dim:#91A8CE;
+  --emerald:#00E5FF; --emerald-glow:rgba(0,229,255,.16); --emerald-dark:#102F57;
+  --cyan:#00E5FF; --cyan-glow:rgba(0,229,255,.16); --blue:#006BFF;
+  --flux-accent:#00E5FF; --flux-tint:#142B53; --flux-tint-strong:#1B3D69;
+  --flux-progress-end:#00E5FF; --flux-success:#5AE2A5; --flux-success-bg:#103829;
+  --flux-success-border:#28694D;
+}
+:root { --flux-primary:#0061E6; --flux-primary-hover:#0051C7; }
+:root:not([data-theme="light"]) :is(.titlebar,.action-toolbar,.bottom-bar,.modal-card,.modal-header,.modal-footer,.app-menubar,.menu-dropdown,.disk-space-card) {
+  background:var(--bg-surface); border-color:var(--border-color);
+}
+:root:not([data-theme="light"]) :is(.form-input,.form-select,.search-input) {
+  background:var(--bg-input) !important; border-color:var(--border-color) !important; color:var(--text-main) !important;
+}
+:root:not([data-theme="light"]) :is(.form-input,.form-select,.search-input):focus {
+  border-color:var(--flux-accent) !important;
+}
+:root:not([data-theme="light"]) :is(.file-icon-box,.sidebar-badge,.icon-action-btn,.toolbar-select-box) {
+  background:var(--bg-surface-hover); border-color:var(--border-color); color:var(--text-muted);
+}
+:root:not([data-theme="light"]) thead th { background:var(--bg-surface-hover); border-color:var(--border-color); color:var(--text-muted); }
+:root[data-theme] .compact-brand-mark { background:var(--flux-primary); color:#FFFFFF; }
+:root[data-theme] :is(.btn-primary,.btn-add-primary), :root[data-theme] .action-toolbar .btn-add-primary {
+  background:var(--flux-primary) !important; border-color:var(--flux-primary) !important; color:#FFFFFF !important;
+}
+:root[data-theme] :is(.btn-primary,.btn-add-primary):hover, :root[data-theme] .action-toolbar .btn-add-primary:hover {
+  background:var(--flux-primary-hover) !important; border-color:var(--flux-primary-hover) !important; color:#FFFFFF !important;
+}
+:root[data-theme] :is(.sidebar-item.active,.sidebar-item.active .sidebar-badge,.menu-item.open .menu-btn,.btn-toggle-grab.active,.brand-pro-tag) {
+  background:var(--flux-tint); color:var(--flux-accent); border-color:var(--flux-accent);
+}
+:root[data-theme] .sidebar-item.active .sidebar-badge { background:var(--flux-tint-strong); color:var(--flux-accent); }
+:root[data-theme] #downloadsTable tbody tr.selected { background:var(--flux-tint) !important; }
+:root[data-theme] :is(.speed-pill,.status-tag.downloading) { color:var(--flux-accent); background:var(--flux-tint); border-color:var(--flux-accent); }
+:root[data-theme] #downloadsTable .speed-pill { color:var(--flux-accent); background:transparent; }
+:root[data-theme] :is(.progress-fill,.progress-fill.active), :root[data-theme] #downloadsTable .progress-fill {
+  background:linear-gradient(90deg,var(--flux-primary),var(--flux-progress-end));
+}
+:root[data-theme] :is(.progress-fill.finished,.progress-fill.complete,.progress-fill.completed,.chunk-block.completed), :root[data-theme] #downloadsTable :is(.progress-fill.finished,.progress-fill.complete,.progress-fill.completed) {
+  background:var(--flux-success) !important;
+}
+:root[data-theme] .status-tag.completed, :root[data-theme] #downloadsTable .status-tag.completed, :root[data-theme] .sys-badge-active {
+  color:var(--flux-success); background:var(--flux-success-bg); border-color:var(--flux-success-border);
+}
+:root[data-theme] .status-dot { background:var(--flux-success); }
+:root[data-theme] .progress-fill.error, :root[data-theme] #downloadsTable .progress-fill.error { background:var(--rose) !important; }
+:root[data-theme] :is(.progress-track,.disk-progress-bar) { background:var(--border-color); }
+:root[data-theme] .action-toolbar .btn-toggle-grab.active { background:var(--flux-tint); color:var(--flux-accent); border-color:var(--flux-accent); }
+:root[data-theme] #downloadsTable .icon-action-btn:hover { color:var(--flux-accent); border-color:var(--flux-accent); }
+:root[data-theme] :is(.btn-tb-customize:hover,.btn-toggle-grab:hover) { background:var(--flux-tint) !important; border-color:var(--flux-accent) !important; color:var(--flux-accent) !important; }
+
   </style>
 </head>
 <body>
