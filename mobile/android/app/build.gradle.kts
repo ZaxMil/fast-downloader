@@ -43,6 +43,13 @@ android {
     packaging { jniLibs.useLegacyPackaging = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
+// Full's native-backed dependencies are not ready for R8 shrinking.
+// Keep its tested debug packaging while Lite uses the optimized release variant.
+androidComponents {
+    beforeVariants(selector().withBuildType("release").withFlavor("engine" to "full")) {
+        it.enable = false
+    }
+}
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation(composeBom)

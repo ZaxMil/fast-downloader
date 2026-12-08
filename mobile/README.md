@@ -19,7 +19,7 @@ Lite has direct downloads only; Full bundles media engines. Same app ID; install
 ## Testing
 ```sh
 cd mobile/android
-./gradlew :app:testLiteReleaseUnitTest :app:testFullReleaseUnitTest :app:assembleLiteRelease :app:assembleFullRelease
+./gradlew :app:testLiteReleaseUnitTest :app:testFullDebugUnitTest :app:assembleLiteRelease :app:assembleFullDebug
 ```
 Requires Java 17 and Android SDK platform 35. Build also runs in GitHub Actions.
 The CI-built APK is a debug-signed **test APK**, not verified on a physical phone.
