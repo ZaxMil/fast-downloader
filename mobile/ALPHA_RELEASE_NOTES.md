@@ -1,6 +1,11 @@
-# FastDownloader Android 0.2.0-alpha.1 — TEST APK ONLY
+# FluxGet Android 0.2.0-alpha.2 — TEST APK ONLY
 
 This is an **ARM64 Android 10+ alpha test APK**, not a stable/final release. Debug-signed; a future build may need uninstall before install because the debug signing key may differ.
+
+## New in alpha.2
+- FluxGet name, selected logo and navy/electric blue/cyan Android theme.
+- Existing application ID and download storage paths preserved for compatibility. Debug signing may still require a reinstall.
+- Download behavior unchanged; this build remains an unverified alpha until CI and physical device checks pass.
 
 ## Implemented
 - Native Kotlin/Jetpack Compose Android UI (not a website).

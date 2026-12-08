@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +20,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -37,10 +40,23 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 701)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
-                background = Color(0xFF0B1019),
-                surface = Color(0xFF141D2B),
-                primary = Color(0xFF53E6AD),
-                secondary = Color(0xFF70ACED)
+                background = Color(0xFF080F2E),
+                onBackground = Color(0xFFF5FAFF),
+                surface = Color(0xFF111C42),
+                onSurface = Color(0xFFF5FAFF),
+                surfaceVariant = Color(0xFF182952),
+                onSurfaceVariant = Color(0xFFB5C8E6),
+                primary = Color(0xFF00E5FF),
+                onPrimary = Color(0xFF080F2E),
+                primaryContainer = Color(0xFF0061E6),
+                onPrimaryContainer = Color(0xFFFFFFFF),
+                secondary = Color(0xFF81B5FF),
+                onSecondary = Color(0xFF080F2E),
+                secondaryContainer = Color(0xFF1B3D69),
+                onSecondaryContainer = Color(0xFFF5FAFF),
+                outline = Color(0xFF7186AD),
+                outlineVariant = Color(0xFF24365C),
+                error = Color(0xFFFFB4AB)
             )) { DownloadHome(incomingLink.value) }
         }
     }
@@ -129,8 +145,12 @@ private fun DownloadHome(sharedLink: String) {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Spacer(Modifier.height(10.dp))
-            Text("FastDownloader", style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.primary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Image(painter = painterResource(R.drawable.fluxget_icon), contentDescription = null,
+                    modifier = Modifier.size(44.dp))
+                Text("FluxGet", style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
             Text("Android media and file downloader · ALPHA TEST",
                 style = MaterialTheme.typography.titleSmall)
             Text("Paste a secure link or share one from another app.",
@@ -207,6 +227,10 @@ private fun DownloadHome(sharedLink: String) {
                 },
                 enabled = url.isNotBlank() && !(mediaMode && busy),
                 shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (mediaMode) "Download video / audio" else "Download direct file") }
 
@@ -220,6 +244,8 @@ private fun DownloadHome(sharedLink: String) {
                 Text("${job.state} · ${qualityLabels[job.quality] ?: job.quality}",
                     color = MaterialTheme.colorScheme.primary)
                 LinearProgressIndicator(progress = { job.progress / 100f },
+                    color = if (job.state == "Completed") Color(0xFF5AE2A5) else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant,
                     modifier = Modifier.fillMaxWidth())
                 Text("${job.progress}% · ${job.detail}",
                     style = MaterialTheme.typography.bodySmall)

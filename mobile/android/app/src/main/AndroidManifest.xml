@@ -5,8 +5,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
         android:allowBackup="false"
-        android:label="FastDownloader"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:label="FluxGet"
+        android:icon="@drawable/fluxget_icon"
+        android:roundIcon="@drawable/fluxget_icon"
+        android:theme="@style/Theme.FluxGet"
         android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

@@ -206,7 +206,7 @@ class MediaDownloadService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("FastDownloader")
+            .setContentTitle("FluxGet")
             .setContentText(title)
             .setContentIntent(intent)
             .setOnlyAlertOnce(true)
