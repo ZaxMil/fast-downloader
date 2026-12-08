@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         acceptLink(intent)
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (MediaEngine.available && Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 701)
         setContent {
@@ -116,23 +116,24 @@ private fun directStatus(context: Context, id: Long): String {
 private fun DownloadHome(sharedLink: String) {
     val context = LocalContext.current
     var url by rememberSaveable { mutableStateOf(sharedLink) }
-    var mediaMode by rememberSaveable { mutableStateOf(true) }
+    var selectedMediaMode by rememberSaveable { mutableStateOf(MediaEngine.available) }
+    val mediaMode = MediaEngine.available && selectedMediaMode
     var quality by rememberSaveable { mutableStateOf("best") }
     var qualityMenu by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var mediaJob by remember { mutableStateOf(JobStore.read(context)) }
+    var mediaJob by remember { mutableStateOf(if (MediaEngine.available) JobStore.read(context) else null) }
     var directInfo by remember { mutableStateOf(directStatus(context, JobStore.directId(context))) }
 
     LaunchedEffect(sharedLink) { if (sharedLink.isNotBlank()) url = sharedLink }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1250)
-            mediaJob = JobStore.read(context)
+            if (MediaEngine.available) mediaJob = JobStore.read(context)
             directInfo = directStatus(context, JobStore.directId(context))
         }
     }
     val busy = mediaJob?.state in setOf("Starting", "Downloading", "Queued") &&
-        MediaDownloadService.activeJobId != null
+        MediaEngine.activeJobId != null
     val qualityLabels = mapOf(
         "best" to "Best available video",
         "720" to "Up to 720p",
@@ -151,23 +152,39 @@ private fun DownloadHome(sharedLink: String) {
                 Text("FluxGet", style = MaterialTheme.typography.headlineLarge,
                     color = MaterialTheme.colorScheme.primary)
             }
-            Text("Android media and file downloader · ALPHA TEST",
+            Text(if (MediaEngine.available) "Full · Media and file downloader · ALPHA TEST" else "Lite · Direct file downloader · ALPHA TEST",
                 style = MaterialTheme.typography.titleSmall)
             Text("Paste a secure link or share one from another app.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = mediaMode,
-                    onClick = { mediaMode = true },
-                    label = { Text("Video / audio") }
-                )
-                FilterChip(
-                    selected = !mediaMode,
-                    onClick = { mediaMode = false },
-                    label = { Text("Direct file") }
-                )
+            if (MediaEngine.available) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = mediaMode,
+                        onClick = { selectedMediaMode = true },
+                        label = { Text("Video / audio") }
+                    )
+                    FilterChip(
+                        selected = !mediaMode,
+                        onClick = { selectedMediaMode = false },
+                        label = { Text("Direct file") }
+                    )
+                }
+            } else {
+                Text("Video and audio extraction are optional. The Full edition includes the extra engines.", 
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                                "https://github.com/ZaxMil/fast-downloader/releases/tag/android-v0.2.0-alpha.3"
+                            )))
+                        }.onFailure { message = "Could not open the official release page." }
+                    }
+                ) { Text("Get optional Full edition") }
             }
 
             OutlinedTextField(
@@ -212,7 +229,7 @@ private fun DownloadHome(sharedLink: String) {
                                 quality = quality
                             ))
                             mediaJob = JobStore.read(context)
-                            MediaDownloadService.send(context, MediaDownloadService.START)
+                            MediaEngine.start(context)
                             message = "Starting media download. Keep your notification permissions enabled."
                         }
                     } else {
@@ -252,7 +269,7 @@ private fun DownloadHome(sharedLink: String) {
                 if (job.state in setOf("Downloading", "Starting") && busy) {
                     OutlinedButton(
                         onClick = {
-                            MediaDownloadService.send(context, MediaDownloadService.PAUSE)
+                            MediaEngine.pause(context)
                             message = "Pausing. Partial data will be kept for resume."
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -260,7 +277,7 @@ private fun DownloadHome(sharedLink: String) {
                 } else if (job.state in setOf("Paused", "Failed", "Starting", "Downloading")) {
                     OutlinedButton(
                         onClick = {
-                            MediaDownloadService.send(context, MediaDownloadService.RESUME)
+                            MediaEngine.resume(context)
                             message = "Attempting to continue partial download."
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -277,7 +294,9 @@ private fun DownloadHome(sharedLink: String) {
             ) { Text("Open Android Downloads") }
 
             HorizontalDivider()
-            Text("Alpha limits: one video at a time. Resume depends on the source server. " +
+            Text(if (!MediaEngine.available) "Lite accepts direct HTTPS file links, not video webpage extraction. " +
+                "Use the optional Full edition for video/audio. This is an alpha test build." else
+                "Alpha limits: one video at a time. Resume depends on the source server. " +
                 "Some sites require login, block extraction, or use DRM and are not supported. " +
                 "No playlists, cookies, scheduled jobs or in-app download history yet. " +
                 "Test on an Android phone before treating this as a stable release.",

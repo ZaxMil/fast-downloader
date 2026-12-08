@@ -1,27 +1,13 @@
-# FluxGet Android 0.2.0-alpha.2 — TEST APK ONLY
+# FluxGet Android 0.2.0-alpha.3 — TEST ONLY
 
-This is an **ARM64 Android 10+ alpha test APK**, not a stable/final release. Debug-signed; a future build may need uninstall before install because the debug signing key may differ.
+Two alternative, optimized ARM64 Android 10+ APKs:
+- Lite: direct HTTPS file downloads and share/paste links, no Python, yt-dlp or FFmpeg bundled.
+- Full: original video/audio extraction, quality options, background service and direct files.
 
-## New in alpha.2
-- FluxGet name, selected logo and navy/electric blue/cyan Android theme.
-- Existing application ID and download storage paths preserved for compatibility. Debug signing may still require a reinstall.
-- Download behavior unchanged; this build remains an unverified alpha until CI and physical device checks pass.
+Lite links to the official Full release if media extraction is needed. Both editions use the same application ID and version code, and are signed with the same debug certificate within one CI run. Installing Full replaces Lite (not an in-app plug-in); users must explicitly approve the APK install. Different CI runs or earlier debug APKs may have a different certificate, requiring uninstall/reinstall and risking loss of private app data. Back up important data first. Public Downloads paths are unchanged.
 
-## Implemented
-- Native Kotlin/Jetpack Compose Android UI (not a website).
-- HTTPS link sharing and paste; basic malformed/private URL screening.
-- Direct HTTPS file downloads via Android DownloadManager.
-- yt-dlp based video/audio extraction with best, 720p, 480p and MP3 options.
-- Android foreground-service video downloads, status notifications, pause/attempted resume using partial files.
-- Completed media copied to public Downloads/FastDownloader using MediaStore, without broad storage permission.
+Both variants use code/resource shrinking. The full engine's native-backed classes are kept. CI checks signatures, builds both variants, runs URL unit tests, verifies media payload separation and reports actual APK sizes. Lite must be at most 8,000,000 bytes before prerelease publishing. No physical-device test, Play Store signing, performance guarantee or installed-size measurement yet.
 
-## Not yet verified / limitations
-- **No physical Android device test** or emulator smoke test has passed.
-- Site support and actual playback of output are not verified; logins, DRM and some sources will fail.
-- Video pause/resume and background behavior are implemented but NOT yet verified on real devices.
-- Single media job at a time; no playlists, cookies, batch queue, scheduler, format list or advanced history.
-- HTTP (unencrypted) links are intentionally rejected. No distribution signing key or Play Store build.
-- Minimum Android 10 (API 29), ARM64 only; Android 11 intended test target.
+Full limitations: one video job, unverified resume/background behavior, no playlist or advanced history. Some sites require login or DRM and are not supported. Direct files use Android DownloadManager; no explicit direct-download pause/resume controls.
 
-## Licensing
-Android app module is distributed under GPL-3.0 due to the included youtubedl-android and FFmpeg components; Android source and third-party notices are in this public repository. Desktop modules retain their existing licenses.
+Android module remains GPL-3.0; see LICENSE-GPL-3.0 and THIRD_PARTY_NOTICES.md. Desktop code is unchanged.

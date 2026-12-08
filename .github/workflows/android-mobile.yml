@@ -35,40 +35,47 @@ jobs:
           sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager | head -n 1)"
           test -x "$sdkmanager_bin"
           "$sdkmanager_bin" --install "platforms;android-35" "build-tools;35.0.0"
-      - name: Test and build ARM64 debug APK
+      - name: Test and build optimized ARM64 editions and debug reference
         working-directory: mobile/android
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace --console=plain
-      - name: Verify APK and checksum
+          ./gradlew :app:testLiteReleaseUnitTest :app:testFullReleaseUnitTest :app:assembleLiteRelease :app:assembleFullRelease :app:assembleFullDebug --no-daemon --stacktrace --console=plain
+      - name: Verify signatures, measure APK contents and compare sizes
         working-directory: mobile/android
         run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk FluxGet-Android-0.2.0-alpha.2-arm64.apk
-          sha256sum FluxGet-Android-0.2.0-alpha.2-arm64.apk > FluxGet-Android-0.2.0-alpha.2-arm64.apk.sha256
-          ls -lh FluxGet-Android-0.2.0-alpha.2-arm64.apk
-      - name: Upload installable alpha APK
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/lite/release/app-lite-release.apk dist/FluxGet-Lite-0.2.0-alpha.3-arm64.apk
+          cp app/build/outputs/apk/full/release/app-full-release.apk dist/FluxGet-Full-0.2.0-alpha.3-arm64.apk
+          signer="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          "$signer" verify --print-certs dist/FluxGet-Lite-0.2.0-alpha.3-arm64.apk > dist/lite-signature.txt
+          "$signer" verify --print-certs dist/FluxGet-Full-0.2.0-alpha.3-arm64.apk > dist/full-signature.txt
+          diff <(grep 'certificate SHA-256 digest' dist/lite-signature.txt) <(grep 'certificate SHA-256 digest' dist/full-signature.txt)
+          python3 measure_apks.py
+          cat dist/size-report.md >> "$GITHUB_STEP_SUMMARY"
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+      - name: Upload alpha APKs and measured size report
         uses: actions/upload-artifact@v4
         with:
-          name: FluxGet-Android-0.2.0-alpha.2-arm64
-          path: |
-            mobile/android/FluxGet-Android-0.2.0-alpha.2-arm64.apk
-            mobile/android/FluxGet-Android-0.2.0-alpha.2-arm64.apk.sha256
+          name: FluxGet-Android-0.2.0-alpha.3
+          path: mobile/android/dist/
           if-no-files-found: error
           retention-days: 30
+      - name: Enforce Lite target (8 MB)
+        working-directory: mobile/android
+        run: |
+          test "$(stat -c%s dist/FluxGet-Lite-0.2.0-alpha.3-arm64.apk)" -le 8000000
       - name: Publish clearly labeled alpha GitHub prerelease
         if: github.event_name == 'push' && github.ref == 'refs/heads/feature/android-foundation'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="android-v0.2.0-alpha.2"
-          apk="mobile/android/FluxGet-Android-0.2.0-alpha.2-arm64.apk"
-          sum="${apk}.sha256"
+          tag="android-v0.2.0-alpha.3"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$apk" "$sum" --clobber
+            gh release upload "$tag" mobile/android/dist/*.apk mobile/android/dist/SHA256SUMS mobile/android/dist/size-report.md --clobber
           else
-            gh release create "$tag" "$apk" "$sum" \
+            gh release create "$tag" mobile/android/dist/*.apk mobile/android/dist/SHA256SUMS mobile/android/dist/size-report.md \
               --target "$GITHUB_SHA" --prerelease \
-              --title "FluxGet Android 0.2.0 alpha.2 (TEST ONLY)" \
+              --title "FluxGet Android 0.2.0 alpha.3 — Lite & Full (TEST ONLY)" \
               --notes-file mobile/ALPHA_RELEASE_NOTES.md
           fi

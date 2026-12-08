@@ -10,9 +10,29 @@ android {
         applicationId = "com.zaxmill.fastdownloader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.0-alpha.2"
+        versionCode = 4
+        versionName = "0.2.0-alpha.3"
         ndk { abiFilters += listOf("arm64-v8a") }
+    }
+    flavorDimensions += "engine"
+    productFlavors {
+        create("lite") {
+            dimension = "engine"
+            manifestPlaceholders["appLabel"] = "FluxGet"
+        }
+        create("full") {
+            dimension = "engine"
+            manifestPlaceholders["appLabel"] = "FluxGet Full"
+        }
+    }
+    buildTypes {
+        release {
+            // Optimized alpha only: production signing is not configured.
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -32,8 +52,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     // Bundled yt-dlp/Python and FFmpeg; Android module distributed under GPL-3.0.
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    add("fullImplementation", "io.github.junkfood02.youtubedl-android:library:0.18.1")
+    add("fullImplementation", "io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

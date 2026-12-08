@@ -1,11 +1,14 @@
-# FastDownloader Mobile — Android Alpha
+# FluxGet Mobile — Android Alpha
 
 Native Kotlin/Jetpack Compose Android application; independent of desktop.
 
 **Status:** Development alpha, NOT a stable release. Android 10+ (API 29) and arm64-v8a.
 See [Alpha release notes](ALPHA_RELEASE_NOTES.md) for scope and untested features.
 
-## Features under development
+## Editions
+Lite has direct downloads only; Full bundles media engines. Same app ID; installing Full replaces Lite if signatures match. See alpha notes before upgrading. The CI size report measures actual APK bytes, not installed storage.
+
+## Features under development (Full edition)
 - Paste/share secure HTTPS URLs.
 - Direct file transfers with Android's DownloadManager.
 - Embedded yt-dlp media downloads, selected best/720p/480p/MP3 formats.
@@ -16,7 +19,7 @@ See [Alpha release notes](ALPHA_RELEASE_NOTES.md) for scope and untested feature
 ## Testing
 ```sh
 cd mobile/android
-./gradlew :app:testDebugUnitTest :app:assembleDebug
+./gradlew :app:testLiteReleaseUnitTest :app:testFullReleaseUnitTest :app:assembleLiteRelease :app:assembleFullRelease
 ```
 Requires Java 17 and Android SDK platform 35. Build also runs in GitHub Actions.
 The CI-built APK is a debug-signed **test APK**, not verified on a physical phone.
