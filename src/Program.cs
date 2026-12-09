@@ -1531,81 +1531,110 @@ namespace FastDownloader
             }
         }
 
+        private readonly object ariaLifecycleLock = new object();
+        private bool ariaSetupRunning;
+        private bool ariaStopRequested;
+
+        private void LogAriaLifecycleError(string message)
+        {
+            try { File.AppendAllText(Path.Combine(AppDir, "aria_lifecycle.log"), DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine); }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+        }
+
         public void StartAria2()
         {
-            string ariaExe = Path.Combine(AppDir, "bin", "aria2c.exe");
-            if (!File.Exists(ariaExe)) ariaExe = Path.Combine(AppDir, "aria2c.exe");
-            if (!File.Exists(ariaExe))
+            lock (ariaLifecycleLock)
             {
-                string scriptPath = Path.Combine(AppDir, "scripts", "setup-binaries.ps1");
-                if (File.Exists(scriptPath))
+                if (ariaStopRequested) return;
+                try
                 {
-                    ThreadPool.QueueUserWorkItem((state) =>
+                    if (ariaProcess != null)
                     {
-                        try
+                        if (!ariaProcess.HasExited) return;
+                        ariaProcess.Dispose();
+                        ariaProcess = null;
+                    }
+                    string ariaExe = Path.Combine(AppDir, "bin", "aria2c.exe");
+                    if (!File.Exists(ariaExe)) ariaExe = Path.Combine(AppDir, "aria2c.exe");
+                    if (!File.Exists(ariaExe))
+                    {
+                        if (ariaSetupRunning) return;
+                        string scriptPath = Path.Combine(AppDir, "scripts", "setup-binaries.ps1");
+                        if (!File.Exists(scriptPath)) { LogAriaLifecycleError("Download engine not installed."); return; }
+                        ariaSetupRunning = true;
+                        ThreadPool.QueueUserWorkItem(delegate
                         {
-                            ProcessStartInfo psi = new ProcessStartInfo
+                            bool ready = false;
+                            try
                             {
-                                FileName = "powershell.exe",
-                                Arguments = string.Format("-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"{0}\"", scriptPath),
-                                CreateNoWindow = true,
-                                UseShellExecute = false,
-                                WindowStyle = ProcessWindowStyle.Hidden
-                            };
-                            var p = Process.Start(psi);
-                            p.WaitForExit();
-                            StartAria2();
-                        }
-                        catch { }
-                    });
-                }
-                return;
-            }
+                                var psi = new ProcessStartInfo
+                                {
+                                    FileName = "powershell.exe",
+                                    Arguments = "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                                    CreateNoWindow = true,
+                                    UseShellExecute = false,
+                                    WindowStyle = ProcessWindowStyle.Hidden
+                                };
+                                using (var p = Process.Start(psi))
+                                {
+                                    p.WaitForExit();
+                                    ready = p.ExitCode == 0 && (File.Exists(Path.Combine(AppDir, "bin", "aria2c.exe")) || File.Exists(Path.Combine(AppDir, "aria2c.exe")));
+                                }
+                            }
+                            catch (Exception ex) { LogAriaLifecycleError("Engine setup failed: " + ex.GetType().Name); }
+                            lock (ariaLifecycleLock)
+                            {
+                                ariaSetupRunning = false;
+                                if (ready && !ariaStopRequested) StartAria2();
+                                else if (!ready) LogAriaLifecycleError("Engine setup did not produce a usable binary.");
+                            }
+                        });
+                        return;
+                    }
 
-            try
-            {
-                // Kill any stale aria2c instances holding port 6800 before starting
-                foreach (var p in Process.GetProcessesByName("aria2c"))
-                {
-                    try { p.Kill(); p.WaitForExit(600); } catch { }
+                    // Never terminate another application's processes to reclaim a port.
+                    if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == 6800))
+                    {
+                        LogAriaLifecycleError("RPC port 6800 is occupied; no unrelated process was terminated.");
+                        return;
+                    }
+                    string safeDir = DownloadsFolder.Replace("\\", "/");
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = ariaExe,
+                        Arguments = string.Format(
+                            "--enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --rpc-secret=\"{1}\" --disable-ipv6=true " +
+                            "--file-allocation=none --max-tries=8 --retry-wait=2 --connect-timeout=12 " +
+                            "--max-connection-per-server=8 --split=8 --min-split-size=2M " +
+                            "--max-concurrent-downloads=5 --continue=true --dir=\"{0}\" " +
+                            "--enable-dht=true --enable-peer-exchange=true --bt-enable-lpd=true --bt-max-peers=55 --seed-time=0 --bt-save-metadata=true --bt-stop-timeout=300",
+                            safeDir, ariaRpcSecret),
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    ariaProcess = Process.Start(psi);
                 }
-
-                string safeDir = DownloadsFolder.Replace("\\", "/");
-                ProcessStartInfo psi = new ProcessStartInfo
-                {
-                    FileName = ariaExe,
-                    Arguments = string.Format(
-                        "--enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --rpc-secret=\"{1}\" --disable-ipv6=true " +
-                        "--file-allocation=none --max-tries=8 --retry-wait=2 --connect-timeout=12 " +
-                        "--max-connection-per-server=8 --split=8 --min-split-size=2M " +
-                        "--max-concurrent-downloads=5 --continue=true --dir=\"{0}\" " +
-                        "--enable-dht=true --enable-peer-exchange=true --bt-enable-lpd=true --bt-max-peers=55 --seed-time=0 --bt-save-metadata=true --bt-stop-timeout=300",
-                        safeDir, ariaRpcSecret),
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                ariaProcess = Process.Start(psi);
+                catch (Exception ex) { LogAriaLifecycleError("Engine startup failed: " + ex.GetType().Name); }
             }
-            catch { }
         }
 
         public void StopAria2()
         {
-            try
+            lock (ariaLifecycleLock)
             {
-                if (ariaProcess != null && !ariaProcess.HasExited) ariaProcess.Kill();
-            }
-            catch { }
-
-            try
-            {
-                foreach (var p in Process.GetProcessesByName("aria2c"))
+                ariaStopRequested = true;
+                // Only terminate the process launched by this EngineManager instance.
+                if (ariaProcess != null)
                 {
-                    try { p.Kill(); } catch { }
+                    try
+                    {
+                        if (!ariaProcess.HasExited) { ariaProcess.Kill(); ariaProcess.WaitForExit(3000); }
+                    }
+                    catch (Exception ex) { LogAriaLifecycleError("Engine shutdown failed: " + ex.GetType().Name); }
+                    finally { ariaProcess.Dispose(); ariaProcess = null; }
                 }
             }
-            catch { }
 
             lock (ytLock)
             {
