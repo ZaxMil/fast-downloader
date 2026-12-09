@@ -27,7 +27,7 @@ function makeFixture() {
     if (start >= data.length) { res.writeHead(416); res.end(); return; }
     const status = match ? 206 : 200;
     const headers = { 'Content-Type': 'application/octet-stream',
-      'Content-Length': data.length - start, 'Accept-Ranges': 'bytes' };
+      'Content-Length': data.length - start, 'Accept-Ranges': 'bytes', ETag: '"fixture-v1"' };
     if (match) headers['Content-Range'] = 'bytes ' + start + '-' + (data.length - 1) + '/' + data.length;
     res.writeHead(status, headers);
     let offset = start;
@@ -146,8 +146,10 @@ test('immediate resume while a paused request is closing does not strand the tas
 });
 test('a server ignoring Range triggers a clean restart rather than corrupt append', async () => {
   const payload = Buffer.alloc(192 * 1024, 0x7e);
+  let ignoredRanges = 0;
   const fixture = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Length': payload.length });
+    if (req.headers.range) ignoredRanges++;
+    res.writeHead(200, { 'Content-Length': payload.length, ETag: '"fixture-ignore-v1"' });
     let pos = 0;
     const timer = setInterval(() => {
       if (res.destroyed || pos >= payload.length) { clearInterval(timer); if (!res.destroyed) res.end(); return; }
@@ -167,6 +169,7 @@ test('a server ignoring Range triggers a clean restart rather than corrupt appen
     await post(s.app, 'action', { gid, action: 'resume' });
     await until(() => s.manager.tasks.get(gid).status === 'complete');
     assert.deepEqual(fs.readFileSync(s.manager.tasks.get(gid).filePath), payload);
+    assert.ok(ignoredRanges >= 1, 'Server must actually receive and ignore a resume Range');
   } finally {
     await s.close();
     await new Promise(resolve => fixture.close(resolve));
