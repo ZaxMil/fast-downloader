@@ -1567,7 +1567,7 @@ namespace FastDownloader
                             bool ready = false;
                             try
                             {
-                                var psi = new ProcessStartInfo
+                                var setupPsi = new ProcessStartInfo
                                 {
                                     FileName = "powershell.exe",
                                     Arguments = "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" + scriptPath + "\"",
@@ -1575,7 +1575,7 @@ namespace FastDownloader
                                     UseShellExecute = false,
                                     WindowStyle = ProcessWindowStyle.Hidden
                                 };
-                                using (var p = Process.Start(psi))
+                                using (var p = Process.Start(setupPsi))
                                 {
                                     p.WaitForExit();
                                     ready = p.ExitCode == 0 && (File.Exists(Path.Combine(AppDir, "bin", "aria2c.exe")) || File.Exists(Path.Combine(AppDir, "aria2c.exe")));
