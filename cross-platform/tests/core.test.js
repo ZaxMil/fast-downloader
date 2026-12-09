@@ -175,3 +175,70 @@ test('a server ignoring Range triggers a clean restart rather than corrupt appen
     await new Promise(resolve => fixture.close(resolve));
   }
 });
+
+test('repeated resume during a running download is a no-op', async () => {
+  const fixture = makeFixture();
+  fixture.server.listen(0, '127.0.0.1');
+  await once(fixture.server, 'listening');
+  const s = await setup();
+  try {
+    const source = 'http://127.0.0.1:' + fixture.server.address().port + '/test-file.bin';
+    const { gid } = await (await post(s.app, 'download', { url: source })).json();
+    await until(() => s.manager.tasks.get(gid).completedLength > 0);
+    for (let i = 0; i < 5; i++) {
+      s.manager.resume(gid);
+      assert.equal(s.manager.tasks.get(gid).status, 'downloading');
+    }
+    await until(() => s.manager.tasks.get(gid).status === 'complete' && !s.manager.active.has(gid));
+    assert.deepEqual(fs.readFileSync(s.manager.tasks.get(gid).filePath), fixture.data);
+    assert.equal(fixture.rangeRequests, 0, 'Repeated resume must not restart a healthy transfer');
+  } finally {
+    await s.close();
+    await new Promise(resolve => fixture.server.close(resolve));
+  }
+});
+
+test('stopping during a queued restart cancels it', async () => {
+  const fixture = makeFixture();
+  fixture.server.listen(0, '127.0.0.1');
+  await once(fixture.server, 'listening');
+  const s = await setup();
+  try {
+    const source = 'http://127.0.0.1:' + fixture.server.address().port + '/test-file.bin';
+    const { gid } = await (await post(s.app, 'download', { url: source })).json();
+    await until(() => s.manager.tasks.get(gid).completedLength > 0);
+    s.manager.pause(gid);
+    s.manager.resume(gid);
+    s.manager.stop();
+    await until(() => !s.manager.active.has(gid));
+    assert.equal(s.manager.tasks.get(gid).status, 'paused');
+    assert.equal(fixture.rangeRequests, 0);
+  } finally {
+    await s.close();
+    await new Promise(resolve => fixture.server.close(resolve));
+  }
+});
+
+test('chunked response cannot write beyond the configured file size limit', async () => {
+  const fixture = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    res.write(Buffer.alloc(4096, 0x61));
+    res.end(Buffer.alloc(8192, 0x62));
+  });
+  fixture.listen(0, '127.0.0.1');
+  await once(fixture, 'listening');
+  const s = await setup();
+  try {
+    s.manager.maxFileBytes = 5000;
+    const source = 'http://127.0.0.1:' + fixture.address().port + '/file.bin';
+    const { gid } = await (await post(s.app, 'download', { url: source })).json();
+    await until(() => s.manager.tasks.get(gid).status === 'error' && !s.manager.active.has(gid));
+    const task = s.manager.tasks.get(gid);
+    assert.match(task.error, /size limit/);
+    assert.ok(fs.statSync(task.filePath).size <= 5000);
+    assert.equal(task.completedLength, fs.statSync(task.filePath).size);
+  } finally {
+    await s.close();
+    await new Promise(resolve => fixture.close(resolve));
+  }
+});
