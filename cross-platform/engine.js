@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { once } = require('node:events');
+const { Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { spawn, spawnSync } = require('node:child_process');
 
 const MEDIA_HOSTS = /(^|\.)((youtube\.com)|(youtu\.be)|(facebook\.com)|(fb\.watch)|(instagram\.com)|(tiktok\.com)|(vimeo\.com)|(twitter\.com)|(x\.com))$/i;
@@ -126,9 +127,10 @@ class DownloadManager {
     if (!task) throw new Error('Download task not found');
     if (task.status === 'complete') return task;
     if (this.active.has(gid)) {
-      // A previous paused process may still be closing. Restart once it exits.
-      this.active.get(gid).restartAfterStop = true;
-      task.status = 'paused';
+      // Resume is idempotent while the current transfer is healthy.
+      // Queue a restart only if pause already aborted the active job.
+      const job = this.active.get(gid);
+      if (job.controller.signal.aborted) job.restartAfterStop = true;
       return task;
     }
     task.status = 'downloading';
@@ -260,32 +262,44 @@ class DownloadManager {
     }
     task.completedLength = offset;
     task.connections = 1;
-    const stream = fs.createWriteStream(task.filePath, { flags: append ? 'a' : 'w' });
-    let streamError = null;
-    stream.on('error', err => { streamError = err; });
+    task.progress = task.totalLength ? Math.min(100, Math.round(offset * 100 / task.totalLength)) : 0;
     let sampleTime = Date.now(), sampleBytes = offset;
-    try {
-      for await (const chunk of response.body) {
-        if (signal.aborted) throw new Error('Download paused');
-        if (streamError) throw streamError;
-        if (!stream.write(chunk)) await once(stream, 'drain');
-        task.completedLength += chunk.length;
-        if (this.maxFileBytes && task.completedLength > this.maxFileBytes) throw new Error('File exceeds the server download size limit');
+    const meter = new Transform({
+      transform: (chunk, encoding, callback) => {
+        const next = task.completedLength + chunk.length;
+        if (this.maxFileBytes && next > this.maxFileBytes) {
+          callback(new Error('File exceeds the server download size limit'));
+          return;
+        }
+        if (task.totalLength && next > task.totalLength) {
+          callback(new Error('Response exceeds the expected download length'));
+          return;
+        }
+        task.completedLength = next;
         const now = Date.now();
         if (now - sampleTime >= 400) {
-          task.downloadSpeed = Math.max(0, Math.round((task.completedLength - sampleBytes) * 1000 / (now - sampleTime)));
+          task.downloadSpeed = Math.max(0, Math.round((next - sampleBytes) * 1000 / (now - sampleTime)));
           sampleTime = now;
-          sampleBytes = task.completedLength;
-          task.progress = task.totalLength ? Math.min(100, Math.round(task.completedLength * 100 / task.totalLength)) : 0;
-          task.eta = task.downloadSpeed && task.totalLength ? Math.max(0, Math.ceil((task.totalLength - task.completedLength) / task.downloadSpeed)) : 0;
+          sampleBytes = next;
+          task.progress = task.totalLength ? Math.min(100, Math.round(next * 100 / task.totalLength)) : 0;
+          task.eta = task.downloadSpeed && task.totalLength ? Math.max(0, Math.ceil((task.totalLength - next) / task.downloadSpeed)) : 0;
           this.scheduleSave();
         }
+        callback(null, chunk);
       }
+    });
+    // Pipeline propagates write/close failures and tears down both ends on abort.
+    // Completion is not reported until the destination has finished successfully.
+    try {
+      await pipeline(response.body, meter, fs.createWriteStream(task.filePath, { flags: append ? 'a' : 'w' }), { signal });
       if (task.totalLength && task.completedLength !== task.totalLength) throw new Error('Incomplete download');
     } finally {
-      await new Promise(resolve => stream.end(resolve));
+      // Reconcile buffered byte counts with actual file contents after errors or pause.
+      try { task.completedLength = fs.statSync(task.filePath).size; } catch { task.completedLength = 0; }
+      task.progress = task.totalLength ? Math.min(100, Math.round(task.completedLength * 100 / task.totalLength)) : 0;
     }
   }
+
   async runMedia(task, signal) {
     if (!this.ytdlp) throw new Error('yt-dlp is not installed. Install yt-dlp to download supported videos.');
     const output = task.name.startsWith('Media ') ? '%(title).180B [%(id)s].%(ext)s' : task.name;
@@ -336,7 +350,8 @@ class DownloadManager {
     }
   }
   stop() {
-    for (const t of this.tasks.values()) if (t.status === 'downloading') this.pause(t.gid);
+    // Cancel queued restarts as well as active transfers.
+    for (const gid of this.active.keys()) this.pause(gid);
     this.save();
   }
 }
