@@ -351,7 +351,7 @@ class DownloadManager {
   }
   stop() {
     // Cancel queued restarts as well as active transfers.
-    for (const gid of this.active.keys()) this.pause(gid);
+    for (const gid of this.active.keys()) if (this.tasks.has(gid)) this.pause(gid);
     this.save();
   }
 }
