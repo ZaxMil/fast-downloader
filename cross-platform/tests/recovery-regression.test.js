@@ -75,3 +75,45 @@ test('Windows engine lifecycle cannot kill processes by executable name', () => 
   assert.doesNotMatch(lifecycle, /GetProcessesByName\s*\(/);
   assert.match(lifecycle, /ariaProcess\.Kill\(\)/);
 });
+
+test('Windows bridge rejects broad extension origins and reads bounded byte bodies', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  assert.match(source, /origin\.Equals\("chrome-extension:\/\/" \+ BrowserInstaller\.ExtensionId/);
+  assert.doesNotMatch(source, /origin\.StartsWith\("chrome-extension:\/\//);
+  assert.match(source, /requestBody = ReadBridgeBody\(input, contentLength\)/);
+  assert.match(source, /new UTF8Encoding\(false, true\)\.GetString\(bytes\)/);
+  assert.match(source, /contentLength > MaxBridgeBodyBytes/);
+  assert.match(source, /if \(hasTransferEncoding\)/);
+  assert.match(source, /client\.ReceiveTimeout = 10000/);
+});
+
+test('Windows bridge helper behavior: UTF-8, truncation, header limits and origin allowlist', { skip: process.platform !== 'win32' }, () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  const start = source.indexOf('private const int MaxBridgeHeaderBytes');
+  const end = source.indexOf('private void ProcessClient(object obj)', start);
+  const originStart = source.indexOf('private static bool IsTrustedOrigin(string origin)');
+  const originEnd = source.indexOf('private void SendHeaders(', originStart);
+  assert.ok(start >= 0 && end > start && originStart >= 0 && originEnd > originStart);
+  const id = /public const string ExtensionId = "([a-p]{32})"/.exec(source);
+  assert.ok(id);
+  const helpers = 'using System; using System.IO; using System.Text; ' +
+    'public static class BrowserInstaller { public const string ExtensionId = "' + id[1] + '"; } ' +
+    'public static class BridgeFixture { ' + source.slice(start, end) + source.slice(originStart, originEnd) +
+    'public static string Body(byte[] bytes, int length) { return ReadBridgeBody(new MemoryStream(bytes), length); } ' +
+    'public static string Line(byte[] bytes, int remaining) { return ReadBridgeLine(new MemoryStream(bytes), ref remaining); } ' +
+    'public static bool Origin(string value) { return IsTrustedOrigin(value); } }';
+  const script = "$ErrorActionPreference = 'Stop'\n" +
+    "Add-Type -TypeDefinition @'\n" + helpers + "\n'@\n" +
+    "$value = [string][char]0x0645 + [char]0x0644 + [char]0x0641 + '.bin'\n" +
+    "$bytes = [Text.Encoding]::UTF8.GetBytes($value)\n" +
+    "if ([BridgeFixture]::Body($bytes,$bytes.Length) -cne $value) { throw 'UTF8 mismatch' }\n" +
+    "$failed=$false; try { [void][BridgeFixture]::Body($bytes,($bytes.Length+1)) } catch { $failed=$true }; if (!$failed) { throw 'Truncated body accepted' }\n" +
+    "$failed=$false; try { [void][BridgeFixture]::Body([byte[]]@(255),1) } catch { $failed=$true }; if (!$failed) { throw 'Invalid UTF8 accepted' }\n" +
+    "$failed=$false; try { [void][BridgeFixture]::Line([Text.Encoding]::ASCII.GetBytes('long'),2) } catch { $failed=$true }; if (!$failed) { throw 'Unbounded header' }\n" +
+    "if (![BridgeFixture]::Origin('chrome-extension://" + id[1] + "')) { throw 'Official extension rejected' }\n" +
+    "if ([BridgeFixture]::Origin('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')) { throw 'Unknown extension accepted' }\n" +
+    "if ([BridgeFixture]::Origin('http://localhost:6802')) { throw 'Wrong local origin accepted' }\n" +
+    "if (![BridgeFixture]::Origin('http://127.0.0.1:6801')) { throw 'Dashboard rejected' }\n";
+  const run = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
+});
