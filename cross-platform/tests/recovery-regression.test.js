@@ -117,3 +117,65 @@ test('Windows bridge helper behavior: UTF-8, truncation, header limits and origi
   const run = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
 });
+
+test('browser cookies are fetched for the actual HTTPS destination only', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../extension/background.js'), 'utf8');
+  const start = source.indexOf('async function getCookiesForUrl(');
+  const end = source.indexOf('// 2. SYNTHESIZE', start);
+  assert.ok(start >= 0 && end > start);
+  const queried = [];
+  const context = { URL, chrome: { cookies: { getAll: async ({ url }) => {
+    queried.push(url);
+    return [{ name: 'test', value: 'fixture' }];
+  } } } };
+  const get = require('node:vm').runInNewContext(source.slice(start, end) + '\ngetCookiesForUrl;', context);
+  const destination = 'https://example.test/file?next=facebook.com';
+  assert.equal(await get(destination, 'https://www.facebook.com/'), 'test=fixture');
+  assert.deepEqual(queried, [destination]);
+  assert.equal(await get('http://example.test/file'), '');
+  assert.equal(await get('https://name:secret@example.test/file'), '');
+  assert.equal(await get('not-a-url'), '');
+  assert.equal(queried.length, 1);
+});
+
+test('Windows video cookie handling never creates a long-lived install-folder jar', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  assert.doesNotMatch(source, /Path\.Combine\(AppDir, "cookie_" \+/);
+  assert.doesNotMatch(source, /--add-header[^\n]*Cookie:/i);
+  assert.match(source, /security\.SetAccessRuleProtection\(true, false\)/);
+  assert.match(source, /if \(cookieLease != null\) cookieLease\.Dispose\(\)/);
+  assert.match(source, /if \(probeCookieLease != null\) probeCookieLease\.Dispose\(\)/);
+  assert.match(source, /taskInfo\.VideoCookieJar = null;/);
+  assert.match(source, /Authenticated video diagnostic omitted to protect session data/);
+});
+
+test('Windows cookie helper restricts host, creates private jar and removes it', { skip: process.platform !== 'win32' }, () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  const start = source.indexOf('internal sealed class VideoCookieFile : IDisposable');
+  const end = source.indexOf('public class YtTaskInfo', start);
+  assert.ok(start >= 0 && end > start);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fluxget-cookie-fixture-'));
+  try {
+    const helpers = 'using System; using System.IO; using System.Text; using System.Linq; using System.Diagnostics; using System.Globalization; using System.Text.RegularExpressions; ' +
+      source.slice(start, end).replace(
+        'Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastDownloader", "VideoCookieSessions")',
+        'Environment.GetEnvironmentVariable("FLUXGET_COOKIE_TEST_ROOT")') +
+      'public static class CookieFixture { public static string Jar(string url, string cookies) { return VideoCookieFile.BuildJar(url, cookies); } ' +
+      'public static bool Same(string a, string b) { return VideoCookieFile.SameHttpsHost(a,b); } ' +
+      'public static void Exercise(string jar) { string file; using (var lease = VideoCookieFile.Create(jar)) { file = lease.FilePath; ' +
+      'if (File.ReadAllText(file) != jar) throw new Exception("Cookie jar mismatch"); ' +
+      'if (!Directory.GetAccessControl(Path.GetDirectoryName(file)).AreAccessRulesProtected) throw new Exception("Inherited access not blocked"); } ' +
+      'if (File.Exists(file) || Directory.Exists(Path.GetDirectoryName(file))) throw new Exception("Cookie lease not removed"); } }';
+    assert.match(helpers, /return Environment.GetEnvironmentVariable\("FLUXGET_COOKIE_TEST_ROOT"\)/);
+    const script = "$ErrorActionPreference = 'Stop'\n" +
+      "Add-Type -TypeDefinition @'\n" + helpers + "\n'@\n" +
+      "$jar = [CookieFixture]::Jar('https://www.example.test/file','test=fixture')\n" +
+      "if (!$jar.Contains(\"www.example.test`tFALSE`t/`tTRUE`t0`ttest`tfixture\")) { throw 'Unexpected cookie scope' }\n" +
+      "if ([CookieFixture]::Same('https://www.example.test','https://else.example.test')) { throw 'Cross-host cookie reuse' }\n" +
+      "if (![CookieFixture]::Same('https://www.example.test/a','https://www.example.test/b')) { throw 'Same host rejected' }\n" +
+      "$failed=$false; try { [void][CookieFixture]::Jar('http://example.test','test=fixture') } catch { $failed=$true }; if (!$failed) { throw 'Insecure target accepted' }\n" +
+      "[CookieFixture]::Exercise($jar)\n";
+    const run = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30000, env: { ...process.env, FLUXGET_COOKIE_TEST_ROOT: root } });
+    assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
