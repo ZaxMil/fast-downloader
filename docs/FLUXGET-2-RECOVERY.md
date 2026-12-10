@@ -32,3 +32,11 @@ Baseline: main at 4d696ca9a49e38b0c4f174e8eff5786d857213b3 (v0.1.31). This recov
 ## Permanent engineering rules
 
 Every behavior change needs a failing regression case where practical, then passing tests and independent review. Do not publish from an unreviewed branch. Do not store tokens/cookies in diagnostics. Avoid broad process termination, new dependencies without justification, duplicate state owners, or silent errors. Measure real performance rather than promise arbitrary numbers. Preserve the stable version until migration and rollback are demonstrated. Never claim a gate is passed without evidence.
+
+## Recovery checkpoint — 2026-12-10
+
+- Previous revision `3481a0dbc1b8962344d1a28c3eef2e4b010abb1d`: all four workflows passed (Windows release assets, download regression, cross-platform preview, VPS checks).
+- Windows bridge now decodes exact UTF-8 byte lengths, rejects invalid/truncated bodies, duplicate critical headers, unsupported transfer encoding and excessive payloads (8 MiB body, 32 KiB aggregate headers); socket read/write inactivity timeouts are 10 seconds.
+- Browser-origin filtering now allows only the official extension ID and dashboard origins on port 6801. Requests with no Origin remain compatible with native clients; browser-origin filtering is not local-process authentication. A cross-site request without a trusted origin is rejected.
+- Added source checks and Windows-only executable helper tests for Unicode, malformed input and origin filtering. Latest full CI and real browser/installer smoke tests still required.
+- Remaining security gate: authenticated IPC for native clients, narrower extension permissions, safe cookie lifecycle, absolute request deadlines/concurrency limits, safe URL destinations, update authenticity. Do not claim this gate is complete.
