@@ -1125,6 +1125,8 @@ namespace FastDownloader
         {
             if (string.IsNullOrEmpty(jar)) return null;
             Directory.CreateDirectory(Root);
+            if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Video cookie directory must not be a reparse point.");
             string directory = Path.Combine(Root, "run-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
             var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
             var security = new System.Security.AccessControl.DirectorySecurity();
@@ -3076,6 +3078,8 @@ namespace FastDownloader
                     }
 
                     p.WaitForExit();
+                    // The extractor has finished; remove its cookie file before any retry.
+                    if (cookieLease != null) { cookieLease.Dispose(); cookieLease = null; }
                     // A newer resume/retry owns this task; old exits must not mark it failed.
                     if (generation != Interlocked.CompareExchange(ref taskInfo.RunGeneration, 0, 0))
                         return;
