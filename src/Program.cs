@@ -4435,16 +4435,56 @@ namespace FastDownloader
             }
         }
 
+        private const int MaxBridgeHeaderBytes = 32768;
+        private const int MaxBridgeBodyBytes = 8 * 1024 * 1024;
+
+        private static string ReadBridgeLine(Stream input, ref int remaining)
+        {
+            var line = new StringBuilder();
+            while (remaining > 0)
+            {
+                int value = input.ReadByte();
+                if (value < 0) throw new IOException("Incomplete HTTP header.");
+                remaining--;
+                if (value == 13)
+                {
+                    if (remaining <= 0 || input.ReadByte() != 10) throw new IOException("Invalid HTTP line ending.");
+                    remaining--;
+                    return line.ToString();
+                }
+                if (value < 32 && value != 9 || value > 126) throw new IOException("Invalid HTTP header character.");
+                line.Append((char)value);
+            }
+            throw new IOException("HTTP headers too large.");
+        }
+
+        private static string ReadBridgeBody(Stream input, int length)
+        {
+            if (length < 0 || length > MaxBridgeBodyBytes) throw new IOException("Invalid HTTP body size.");
+            byte[] bytes = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int n = input.Read(bytes, read, length - read);
+                if (n <= 0) throw new IOException("Incomplete HTTP body.");
+                read += n;
+            }
+            return new UTF8Encoding(false, true).GetString(bytes);
+        }
+
         private void ProcessClient(object obj)
         {
             TcpClient client = (TcpClient)obj;
             try
             {
+                client.ReceiveTimeout = 10000;
+                client.SendTimeout = 10000;
                 using (NetworkStream stream = client.GetStream())
-                using (StreamReader reader = new StreamReader(stream, new UTF8Encoding(false)))
+                using (BufferedStream input = new BufferedStream(stream, 8192))
                 using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
                 {
-                    string firstLine = reader.ReadLine();
+                    int headerBudget = MaxBridgeHeaderBytes;
+                    string firstLine = ReadBridgeLine(input, ref headerBudget);
                     if (string.IsNullOrEmpty(firstLine)) return;
 
                     string[] parts = firstLine.Split(' ');
@@ -4458,28 +4498,59 @@ namespace FastDownloader
                     string requestHost = "";
                     string secFetchSite = "";
                     string headerLine;
-                    while (!string.IsNullOrEmpty(headerLine = reader.ReadLine()))
+                    bool hasContentLength = false;
+                    bool hasTransferEncoding = false;
+                    bool hasHost = false;
+                    bool hasOrigin = false;
+                    bool hasFetchSite = false;
+                    while (!string.IsNullOrEmpty(headerLine = ReadBridgeLine(input, ref headerBudget)))
                     {
                         if (headerLine.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                         {
-                            int.TryParse(headerLine.Substring(15).Trim(), out contentLength);
+                            if (hasContentLength || !int.TryParse(headerLine.Substring(15).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out contentLength) || contentLength < 0)
+                            {
+                                SendHeaders(writer, 400, "Bad Request", "text/plain", 0);
+                                return;
+                            }
+                            hasContentLength = true;
+                        }
+                        else if (headerLine.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasTransferEncoding = true;
                         }
                         else if (headerLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasOrigin) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasOrigin = true;
                             requestOrigin = headerLine.Substring(7).Trim();
                         }
                         else if (headerLine.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasHost) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasHost = true;
                             requestHost = headerLine.Substring(5).Trim();
                         }
                         else if (headerLine.StartsWith("Sec-Fetch-Site:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasFetchSite) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasFetchSite = true;
                             secFetchSite = headerLine.Substring(15).Trim();
                         }
                     }
 
+                    if (hasTransferEncoding)
+                    {
+                        SendHeaders(writer, 400, "Bad Request", "text/plain", 0);
+                        return;
+                    }
+                    if (contentLength > MaxBridgeBodyBytes)
+                    {
+                        SendHeaders(writer, 413, "Payload Too Large", "text/plain", 0);
+                        return;
+                    }
+
                     // DNS rebinding protection: Host header must be loopback
-                    bool isHostValid = string.IsNullOrEmpty(requestHost) ||
+                    bool isHostValid =
                                        requestHost.Equals("127.0.0.1:6801", StringComparison.OrdinalIgnoreCase) ||
                                        requestHost.Equals("localhost:6801", StringComparison.OrdinalIgnoreCase) ||
                                        requestHost.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
@@ -4499,7 +4570,7 @@ namespace FastDownloader
                     currentAllowedOrigin = allowedOrigin;
 
                     // Defense-in-depth: reject any cross-site request unless from a trusted origin (e.g. extension)
-                    if (secFetchSite.Equals("cross-site", StringComparison.OrdinalIgnoreCase) && !isTrustedOrigin)
+                    if (secFetchSite.Equals("cross-site", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(requestOrigin) || !isTrustedOrigin))
                     {
                         byte[] errBytes = Encoding.UTF8.GetBytes("{\"error\":\"Cross-site requests forbidden\"}");
                         SendHeaders(writer, 403, "Forbidden", "application/json", errBytes.Length, null);
@@ -4530,20 +4601,11 @@ namespace FastDownloader
                         return;
                     }
 
-                    // READ POST BODY
-                    string requestBody = "";
-                    if (contentLength > 0)
-                    {
-                        char[] buf = new char[contentLength];
-                        int read = 0;
-                        while (read < contentLength)
-                        {
-                            int r = reader.Read(buf, read, contentLength - read);
-                            if (r <= 0) break;
-                            read += r;
-                        }
-                        requestBody = new string(buf, 0, read);
-                    }
+                    // Content-Length counts UTF-8 bytes, not UTF-16 characters.
+                    string requestBody;
+                    try { requestBody = ReadBridgeBody(input, contentLength); }
+                    catch (DecoderFallbackException) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                    catch (IOException) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
 
                     // Dashboard theme is stored in browser localStorage but native
                     // WinForms dialogs are separate processes. Mirror it to a small
@@ -5952,22 +6014,13 @@ namespace FastDownloader
 
         private static bool IsTrustedOrigin(string origin)
         {
+            // Missing Origin remains supported for native clients and existing updater.
+            // This is browser-origin filtering, not authentication of local processes.
             if (string.IsNullOrEmpty(origin)) return true;
             origin = origin.Trim();
-            if (origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) return true;
-            Uri uri;
-            if (Uri.TryCreate(origin, UriKind.Absolute, out uri))
-            {
-                if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-                {
-                    string host = uri.Host.ToLowerInvariant();
-                    if (host == "127.0.0.1" || host == "localhost")
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return origin.Equals("chrome-extension://" + BrowserInstaller.ExtensionId, StringComparison.OrdinalIgnoreCase)
+                || origin.Equals("http://127.0.0.1:6801", StringComparison.OrdinalIgnoreCase)
+                || origin.Equals("http://localhost:6801", StringComparison.OrdinalIgnoreCase);
         }
 
         private void SendHeaders(StreamWriter writer, int code, string status, string contentType, int length, string allowedOrigin = null)
