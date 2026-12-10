@@ -40,3 +40,13 @@ Every behavior change needs a failing regression case where practical, then pass
 - Browser-origin filtering now allows only the official extension ID and dashboard origins on port 6801. Requests with no Origin remain compatible with native clients; browser-origin filtering is not local-process authentication. A cross-site request without a trusted origin is rejected.
 - Added source checks and Windows-only executable helper tests for Unicode, malformed input and origin filtering. Latest full CI and real browser/installer smoke tests still required.
 - Remaining security gate: authenticated IPC for native clients, narrower extension permissions, safe cookie lifecycle, absolute request deadlines/concurrency limits, safe URL destinations, update authenticity. Do not claim this gate is complete.
+
+## Security checkpoint — video cookie lifecycle
+
+- Previous revision `2283984d9bb385749da87a407e03d04f47c15ad9` passed all four automated workflows.
+- Video downloads and metadata probes use unique per-run cookie files in a current-user ACL-protected directory, rather than persistent installation-folder files or raw cookie values in extractor command lines. Files are removed after process exit and in finally blocks; startup attempts cleanup of recognized legacy files and abandoned directories. Cleanup is best effort, not secure erasure.
+- Browser cookie queries use the actual HTTPS destination. Video URL rewrites discard cookies on cross-host changes; flattened cookies are represented without broadening their declared domain to sibling hosts. Actual extractor redirect behavior still needs integration testing.
+- Queued/paused/retriable video tasks retain their session information in memory only. Completed/removed tasks release their reference. The extractor still needs a plaintext file while running; this is access restriction and lifecycle control, not encryption. Authenticated video error logs omit raw diagnostics.
+- Three added regression tests cover browser scope, source guards and executable Windows cookie-helper behavior. Full current-revision CI and authenticated real-world smoke tests are pending.
+- Compatibility trade-off: HTTP authentication cookies and cross-host social-site cookie substitution are no longer handed off by the extension; users may need to initiate downloads from the original authorized HTTPS page.
+- Remaining: authenticated IPC, full browser cookie metadata (domain/path/expiry), direct-file engine cookie/redirect safety, encryption or secret-store design where necessary, least-privilege extension permissions, signed releases. Do not mark the security gate complete.
