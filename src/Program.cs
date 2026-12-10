@@ -1066,6 +1066,115 @@ namespace FastDownloader
         }
     }
 
+    // yt-dlp needs a readable cookie jar. Keep it user-private and scoped to one run.
+    internal sealed class VideoCookieFile : IDisposable
+    {
+        private readonly string folder;
+        internal string FilePath { get; private set; }
+        private VideoCookieFile(string directory) { folder = directory; FilePath = Path.Combine(directory, "cookies.txt"); }
+
+        private static string Root
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastDownloader", "VideoCookieSessions"); }
+        }
+
+        internal static string BuildJar(string url, string cookies)
+        {
+            if (string.IsNullOrEmpty(cookies)) return null;
+            Uri target;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out target) || target.Scheme != "https" || string.IsNullOrEmpty(target.IdnHost))
+                throw new InvalidOperationException("Authenticated video requires an HTTPS source.");
+            var sb = new StringBuilder("# Netscape HTTP Cookie File\n");
+            int count = 0;
+            foreach (string pair in cookies.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                string name = pair.Substring(0, eq).Trim();
+                string value = pair.Substring(eq + 1).Trim();
+                if (name.Length == 0 || name.Any(c => c <= 32 || c >= 127 || c == '=') ||
+                    value.Any(c => char.IsControl(c))) continue;
+                // The browser supplies flattened cookies, not their original scope.
+                // Never broaden them to sibling or unrelated hosts.
+                sb.Append(target.IdnHost).Append("\tFALSE\t/\tTRUE\t0\t").Append(name).Append('\t').Append(value).Append('\n');
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("No valid session cookies.");
+            return sb.ToString();
+        }
+
+        internal static VideoCookieFile Create(string jar)
+        {
+            if (string.IsNullOrEmpty(jar)) return null;
+            Directory.CreateDirectory(Root);
+            string directory = Path.Combine(Root, "run-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
+            var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(identity.User,
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+            identity.Dispose();
+            Directory.CreateDirectory(directory, security);
+            var lease = new VideoCookieFile(directory);
+            try
+            {
+                using (var file = new FileStream(lease.FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(file, new UTF8Encoding(false))) writer.Write(jar);
+                return lease;
+            }
+            catch { lease.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                {
+                    if (File.Exists(FilePath)) File.Delete(FilePath);
+                    Directory.Delete(folder, false);
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine("Video cookie cleanup failed: " + ex.GetType().Name); }
+        }
+
+        internal static void CleanupStale(string appDir)
+        {
+            // Old versions wrote cookie_yt_<8 hex>.txt directly into the install folder.
+            try
+            {
+                foreach (string file in Directory.GetFiles(appDir, "cookie_yt_*.txt"))
+                {
+                    if (Regex.IsMatch(Path.GetFileName(file), @"^cookie_yt_[0-9a-f]{8}\.txt$", RegexOptions.IgnoreCase) &&
+                        (File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0)
+                    {
+                        try { File.Delete(file); } catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+                    }
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+            try
+            {
+                if (!Directory.Exists(Root) || (File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0) return;
+                foreach (string directory in Directory.GetDirectories(Root, "run-*"))
+                {
+                    Match match = Regex.Match(Path.GetFileName(directory), @"^run-([0-9]+)-[0-9a-f]{32}$");
+                    int pid;
+                    if (!match.Success || !int.TryParse(match.Groups[1].Value, out pid)) continue;
+                    // Never remove a session directory owned by a live process.
+                    try { using (Process process = Process.GetProcessById(pid)) { if (!process.HasExited) continue; } }
+                    catch (ArgumentException) { }
+                    catch { continue; }
+                    new VideoCookieFile(directory).Dispose();
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+        }
+    }
+
     public class YtTaskInfo
     {
         public string Gid { get; set; }
@@ -1092,6 +1201,7 @@ namespace FastDownloader
         public string FfmpegDir { get; set; }
         public string FormatArg { get; set; }
         public string ExtraHeaders { get; set; }
+        internal string VideoCookieJar { get; set; }
         public string SaveDir { get; set; }
         public bool IsYouTube { get; set; }
     }
@@ -1333,6 +1443,7 @@ namespace FastDownloader
         {
             PendingDownloads = new Dictionary<string, PendingDownloadInfo>();
             AppDir = AppDomain.CurrentDomain.BaseDirectory;
+            VideoCookieFile.CleanupStale(AppDir);
             DownloadsFolder = ResolveDownloadsFolder(AppDir);
             AutoCaptureEnabled = true;
             AutoUpdateEngines = true;
@@ -1640,6 +1751,7 @@ namespace FastDownloader
             {
                 foreach (var t in YtTasks)
                 {
+                    t.VideoCookieJar = null;
                     KillProcessTree(t.Process);
                 }
             }
@@ -2256,6 +2368,7 @@ namespace FastDownloader
                 {
                     Interlocked.Increment(ref yt.RunGeneration);
                     yt.Status = "removed";
+                    yt.VideoCookieJar = null;
                     KillProcessTree(yt.Process);
                     YtTasks.Remove(yt);
                 }
@@ -2472,33 +2585,12 @@ namespace FastDownloader
             // Allow yt-dlp to use its supported default clients first. Forcing
             // four clients creates extra requests and delays stream selection.
 
-            if (!string.IsNullOrEmpty(cookies))
+            string videoCookieJar;
+            try { videoCookieJar = VideoCookieFile.BuildJar(url, cookies); }
+            catch (Exception ex)
             {
-                try
-                {
-                    string cookieFile = Path.Combine(AppDir, "cookie_" + gid + ".txt");
-                    StringBuilder sb = new StringBuilder();
-                    sb.AppendLine("# Netscape HTTP Cookie File");
-                    string domain = isYouTube ? ".youtube.com" : (url.Contains("facebook") || url.Contains("fbcdn") ? ".facebook.com" : "");
-                    if (string.IsNullOrEmpty(domain))
-                    {
-                        try { Uri u = new Uri(url); domain = "." + u.Host.TrimStart('.'); } catch { domain = ""; }
-                    }
-                    string[] cookiePairs = cookies.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (var pair in cookiePairs)
-                    {
-                        int eq = pair.IndexOf('=');
-                        if (eq > 0)
-                        {
-                            string k = pair.Substring(0, eq).Trim();
-                            string v = pair.Substring(eq + 1).Trim();
-                            sb.AppendLine(string.Format("{0}\tTRUE\t/\tTRUE\t2147483647\t{1}\t{2}", domain, k, v));
-                        }
-                    }
-                    File.WriteAllText(cookieFile, sb.ToString(), new UTF8Encoding(false));
-                    extraHeaders += " --cookies \"" + cookieFile + "\"";
-                }
-                catch { }
+                Debug.WriteLine("Invalid video cookie scope: " + ex.GetType().Name);
+                return null;
             }
             if (!string.IsNullOrEmpty(referer)) extraHeaders += " --referer \"" + referer.Replace("\"", "\\\"") + "\"";
             if (!string.IsNullOrEmpty(userAgent)) extraHeaders += " --user-agent \"" + userAgent.Replace("\"", "\\\"") + "\"";
@@ -2541,6 +2633,7 @@ namespace FastDownloader
                 FfmpegDir = ffmpegDir,
                 FormatArg = formatArg,
                 ExtraHeaders = extraHeaders,
+                VideoCookieJar = videoCookieJar,
                 SaveDir = targetSaveDir,
                 IsYouTube = isYouTube
             };
@@ -2826,8 +2919,12 @@ namespace FastDownloader
         {
             int generation = Interlocked.Increment(ref taskInfo.RunGeneration);
             StringBuilder errLog = new StringBuilder();
+            string runCookieJar = taskInfo.VideoCookieJar;
+            VideoCookieFile cookieLease = null;
             try
             {
+                cookieLease = VideoCookieFile.Create(runCookieJar);
+                string runHeaders = extraHeaders + (cookieLease == null ? "" : " --cookies \"" + cookieLease.FilePath + "\"");
                 string outputTemplate = "%(title).60s [%(id)s].%(ext)s";
                 if (!string.IsNullOrEmpty(taskInfo.Name) && !taskInfo.Name.StartsWith("Online Video:"))
                 {
@@ -2856,7 +2953,7 @@ namespace FastDownloader
                     // yt-dlp's native HTTP downloader is more reliable for Facebook's signed media links.
                     // Nested aria2 handoff could stall at zero until manually restarted.
                     Arguments = string.Format("--encoding utf-8 --continue --newline --retries 3 --fragment-retries 3 --socket-timeout 12 --concurrent-fragments 4 {0}{1}{2} -o \"{3}\" --windows-filenames --downloader dash:native --downloader m3u8:native --downloader http:native --downloader https:native -P \"{4}\" -- \"{5}\"",
-                        ffmpegArgument, formatArg, extraHeaders, safeOutputTemplate, safeSaveDir, safeUrl),
+                        ffmpegArgument, formatArg, runHeaders, safeOutputTemplate, safeSaveDir, safeUrl),
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -2968,7 +3065,7 @@ namespace FastDownloader
                     lock (errLog) allErrors = errLog.ToString();
                     if (!string.IsNullOrEmpty(allErrors))
                     {
-                        try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), SanitizeVideoDiagnostic(allErrors)); } catch { }
+                        try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), string.IsNullOrEmpty(runCookieJar) ? SanitizeVideoDiagnostic(allErrors) : "Authenticated video diagnostic omitted to protect session data."); } catch { }
                     }
 
                     if (taskInfo.Status == "paused" || taskInfo.Status == "removed")
@@ -3029,14 +3126,9 @@ namespace FastDownloader
 
                     taskInfo.DownloadSpeed = 0;
                     taskInfo.Eta = 0;
-                    // Keep the temporary cookie file available for a user-initiated
-                    // retry after failure. Clean up after successful completion.
                     if (p.ExitCode == 0)
                     {
-                        try { string cFile = Path.Combine(AppDir, "cookie_" + taskInfo.Gid + ".txt"); if (File.Exists(cFile)) File.Delete(cFile); } catch { }
-                    }
-                    if (p.ExitCode == 0)
-                    {
+                        taskInfo.VideoCookieJar = null;
                         taskInfo.StatusMessage = "Completed";
                         taskInfo.FinishedAtUtc = DateTime.UtcNow;
                         taskInfo.Progress = 100;
@@ -3077,12 +3169,16 @@ namespace FastDownloader
             }
             catch (Exception ex)
             {
-                try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), SanitizeVideoDiagnostic(ex.ToString() + "\n" + errLog.ToString())); } catch { }
+                try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), string.IsNullOrEmpty(runCookieJar) ? SanitizeVideoDiagnostic(ex.ToString() + "\n" + errLog.ToString()) : "Authenticated video diagnostic omitted to protect session data."); } catch { }
                 if (generation == Interlocked.CompareExchange(ref taskInfo.RunGeneration, 0, 0))
                 {
                     taskInfo.Status = "error";
                     taskInfo.StatusMessage = "Video downloader could not start. Check log.";
                 }
+            }
+            finally
+            {
+                if (cookieLease != null) cookieLease.Dispose();
             }
         }
     }
