@@ -572,6 +572,7 @@ namespace FastDownloader
                 else if (customHeaders.ContainsKey("referer") && customHeaders["referer"] != null) refHeader = customHeaders["referer"].ToString();
                 if (!string.IsNullOrEmpty(refHeader) && (refHeader.Contains("facebook.com") || refHeader.Contains("fb.watch")))
                 {
+                    if (!VideoCookieFile.SameHttpsHost(url, refHeader)) cookies = null;
                     url = refHeader;
                 }
             }
@@ -587,6 +588,7 @@ namespace FastDownloader
 
                 if (File.Exists(ytExe))
                 {
+                    VideoCookieFile probeCookieLease = null;
                     try
                     {
                         string extraArgs = "--encoding utf-8 --print \"%(title)s---FD---%(ext)s---FD---%(filesize,filesize_approx)s\" --no-playlist --skip-download --no-warnings";
@@ -594,10 +596,9 @@ namespace FastDownloader
                         {
                             extraArgs += " --extractor-args \"youtube:player_client=android,web\"";
                         }
-                        if (!string.IsNullOrEmpty(cookies))
-                        {
-                            extraArgs += " --add-header \"Cookie:" + cookies.Replace("\"", "\\\"") + "\"";
-                        }
+                        probeCookieLease = VideoCookieFile.Create(VideoCookieFile.BuildJar(url, cookies));
+                        if (probeCookieLease != null)
+                            extraArgs += " --cookies \"" + probeCookieLease.FilePath + "\"";
                         if (!string.IsNullOrEmpty(userAgent))
                         {
                             extraArgs += " --user-agent \"" + userAgent.Replace("\"", "\\\"") + "\"";
@@ -629,7 +630,12 @@ namespace FastDownloader
                             proc.ErrorDataReceived += (s, e) => { };
                             proc.BeginOutputReadLine();
                             proc.BeginErrorReadLine();
-                            proc.WaitForExit(15000);
+                            if (!proc.WaitForExit(15000))
+                            {
+                                try { proc.Kill(); proc.WaitForExit(3000); } catch { }
+                                throw new TimeoutException("Video metadata probe timed out.");
+                            }
+                            proc.WaitForExit();
 
                             if (!string.IsNullOrEmpty(lastLine))
                             {
@@ -657,7 +663,11 @@ namespace FastDownloader
                     }
                     catch (Exception ex)
                     {
-                        res.error = ex.Message;
+                        res.error = string.IsNullOrEmpty(cookies) ? ex.Message : "Authenticated video metadata probe failed.";
+                    }
+                    finally
+                    {
+                        if (probeCookieLease != null) probeCookieLease.Dispose();
                     }
                 }
 
@@ -1076,6 +1086,14 @@ namespace FastDownloader
         private static string Root
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastDownloader", "VideoCookieSessions"); }
+        }
+
+        internal static bool SameHttpsHost(string first, string second)
+        {
+            Uri a, b;
+            return Uri.TryCreate(first, UriKind.Absolute, out a) && Uri.TryCreate(second, UriKind.Absolute, out b) &&
+                a.Scheme == "https" && b.Scheme == "https" &&
+                string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase);
         }
 
         internal static string BuildJar(string url, string cookies)
@@ -2563,6 +2581,7 @@ namespace FastDownloader
                 string rLower = referer.ToLowerInvariant();
                 if (rLower.Contains("/videos/") || rLower.Contains("/reel/") || rLower.Contains("/watch") || rLower.Contains("watch?v=") || rLower.Contains("story_fbid=") || rLower.Contains("/posts/"))
                 {
+                    if (!VideoCookieFile.SameHttpsHost(url, referer)) cookies = null;
                     url = referer;
                 }
             }
