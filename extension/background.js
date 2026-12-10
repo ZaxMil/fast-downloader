@@ -14,16 +14,14 @@ const INTERCEPT_EXTENSIONS = new Set([
 ]);
 
 // 1. EXTRACT COOKIES FOR TARGET URL
-async function getCookiesForUrl(url, referer = "") {
-  let cookieTarget = url;
-  if (url && (url.includes("facebook.com") || url.includes("fb.watch") || url.includes("fbcdn.net") || (referer && referer.includes("facebook.com")))) {
-    cookieTarget = "https://www.facebook.com/";
-  } else if (url && (url.includes("instagram.com") || url.includes("cdninstagram.com") || (referer && referer.includes("instagram.com")))) {
-    cookieTarget = "https://www.instagram.com/";
-  }
-  if (!cookieTarget || typeof cookieTarget !== "string" || !cookieTarget.startsWith("http")) return "";
+async function getCookiesForUrl(url) {
+  // Query only the actual HTTPS destination, not a social site mentioned in
+  // another URL, query parameter or referrer. Never replay its login cookies
+  // on a different host.
   try {
-    const cookies = await chrome.cookies.getAll({ url: cookieTarget });
+    const target = new URL(url);
+    if (target.protocol !== "https:" || target.username || target.password) return "";
+    const cookies = await chrome.cookies.getAll({ url: target.href });
     if (!cookies || !cookies.length) return "";
     return cookies.map(c => `${c.name}=${c.value}`).join("; ");
   } catch (err) {
@@ -94,7 +92,7 @@ async function sendViaNativeMessaging(payload) {
 async function sendDownloadToApp({ url, title, type = "auto", quality = "best", referer = "", filename = "", subfolder = "", category = "" }) {
   if (!url) return { ok: false, error: "Missing URL" };
 
-  const cookies = await getCookiesForUrl(url, referer);
+  const cookies = await getCookiesForUrl(url);
   const clientHeaders = getBrowserClientHeaders(url, referer);
 
   const payload = {
@@ -552,7 +550,7 @@ async function handleDownloadIntercept(item) {
     // Browser may finish a small file while cookies are being resolved.
     // Never issue a delayed confirmation for an already completed transfer.
     if (item.state === "complete" || item.state === "interrupted") return;
-    const cookies = await getCookiesForUrl(targetUrl, item.referrer || "");
+    const cookies = await getCookiesForUrl(targetUrl);
     const priorState = await chrome.downloads.search({ id: item.id }).catch(() => []);
     if (!priorState.length || priorState[0].state !== "in_progress") return;
     const payload = {
