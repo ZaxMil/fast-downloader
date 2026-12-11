@@ -395,8 +395,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// Settings and extension lifecycle controls belong to the extension's own UI,
+// not content scripts running on arbitrary websites.
+function isExtensionPopup(sender) {
+  return !!sender && sender.id === chrome.runtime.id &&
+    typeof sender.url === "string" &&
+    sender.url === chrome.runtime.getURL("popup.html");
+}
+
 // 4. CONTENT & POPUP MESSAGE BUS
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || typeof request.type !== "string") return false;
   if (request.type === "FD_OPEN_APP") {
     openFastDownloaderApp().then(res => sendResponse(res));
     return true;
@@ -462,6 +471,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "FD_GET_SETTINGS") {
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
     chrome.storage.local.get({ autoIntercept: true }, (items) => {
       sendResponse(items);
     });
@@ -469,10 +479,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "FD_SET_SETTINGS") {
-    if (request.settings && typeof request.settings.autoIntercept === "boolean") {
-      cachedAutoIntercept = request.settings.autoIntercept;
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
+    if (!request.settings || typeof request.settings.autoIntercept !== "boolean") {
+      sendResponse({ ok: false, error: "Invalid settings" });
+      return false;
     }
-    chrome.storage.local.set(request.settings, () => {
+    const autoIntercept = request.settings.autoIntercept;
+    chrome.storage.local.set({ autoIntercept }, () => {
+      if (chrome.runtime.lastError) { sendResponse({ ok: false, error: "Could not save settings" }); return; }
+      cachedAutoIntercept = autoIntercept;
       sendResponse({ ok: true });
     });
     return true;
@@ -669,6 +684,7 @@ function sendHeartbeat() {
 // Listen for explicit reload message from extension popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "FD_RELOAD_EXTENSION") {
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
     sendResponse({ ok: true });
     setTimeout(() => {
       try { chrome.runtime.reload(); } catch(e) {}
