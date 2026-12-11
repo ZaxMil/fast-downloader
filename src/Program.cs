@@ -4494,11 +4494,98 @@ namespace FastDownloader
         }
     }
 
+    // A user-scoped local pipe avoids sending browser credentials to arbitrary
+    // listeners on the TCP dashboard port. Other users are denied by its ACL.
+    internal static class NativeHandoffPipe
+    {
+        internal const int MaxMessageBytes = 8 * 1024 * 1024;
+        internal static string Name
+        {
+            get { using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) return "FluxGet.Handoff.v1." + identity.User.Value; }
+        }
+
+        internal static System.IO.Pipes.NamedPipeServerStream CreateServer()
+        {
+            var security = new System.IO.Pipes.PipeSecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.NetworkSid, null),
+                    System.IO.Pipes.PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Deny));
+                security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(identity.User,
+                    System.IO.Pipes.PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+            }
+            return new System.IO.Pipes.NamedPipeServerStream(Name, System.IO.Pipes.PipeDirection.InOut, 1,
+                System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous, 4096, 4096, security);
+        }
+
+        private static void ReadExact(Stream stream, byte[] bytes, Stopwatch timer, int timeout)
+        {
+            int offset = 0;
+            while (offset < bytes.Length)
+            {
+                int remaining = timeout - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) throw new TimeoutException("Native handoff read timed out.");
+                var op = stream.BeginRead(bytes, offset, bytes.Length - offset, null, null);
+                using (var wait = op.AsyncWaitHandle)
+                {
+                    if (!wait.WaitOne(remaining)) { stream.Dispose(); throw new TimeoutException("Native handoff read timed out."); }
+                    int count = stream.EndRead(op);
+                    if (count <= 0) throw new IOException("Incomplete native handoff message.");
+                    offset += count;
+                }
+            }
+        }
+
+        internal static string ReadMessage(Stream stream, int timeout)
+        {
+            var timer = Stopwatch.StartNew();
+            byte[] header = new byte[4];
+            ReadExact(stream, header, timer, timeout);
+            int length = BitConverter.ToInt32(header, 0);
+            if (length <= 0 || length > MaxMessageBytes) throw new IOException("Invalid native handoff message length.");
+            byte[] body = new byte[length];
+            ReadExact(stream, body, timer, timeout);
+            return new UTF8Encoding(false, true).GetString(body);
+        }
+
+        internal static void WriteMessage(Stream stream, string message, int timeout)
+        {
+            byte[] bytes = new UTF8Encoding(false, true).GetBytes(message);
+            if (bytes.Length <= 0 || bytes.Length > MaxMessageBytes) throw new IOException("Invalid native handoff message length.");
+            byte[] frame = new byte[bytes.Length + 4];
+            Buffer.BlockCopy(BitConverter.GetBytes(bytes.Length), 0, frame, 0, 4);
+            Buffer.BlockCopy(bytes, 0, frame, 4, bytes.Length);
+            var op = stream.BeginWrite(frame, 0, frame.Length, null, null);
+            using (var wait = op.AsyncWaitHandle)
+            {
+                if (!wait.WaitOne(timeout)) { stream.Dispose(); throw new TimeoutException("Native handoff write timed out."); }
+                stream.EndWrite(op);
+            }
+        }
+
+        internal static string Send(string message)
+        {
+            using (var client = new System.IO.Pipes.NamedPipeClientStream(".", Name,
+                System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous,
+                System.Security.Principal.TokenImpersonationLevel.Identification))
+            {
+                client.Connect(6000);
+                WriteMessage(client, message, 10000);
+                return ReadMessage(client, 25000);
+            }
+        }
+    }
+
     public class HttpBridgeServer
     {
         private TcpListener listener;
         private Thread serverThread;
-        private bool isRunning;
+        private volatile bool isRunning;
+        private readonly object handoffLock = new object();
+        private System.IO.Pipes.NamedPipeServerStream handoffPipe;
+        private Thread handoffThread;
         private EngineManager engine;
         private Action<string> onNotification;
         private UpdateManager updateManager;
@@ -4525,6 +4612,8 @@ namespace FastDownloader
                 serverThread = new Thread(ListenLoop);
                 serverThread.IsBackground = true;
                 serverThread.Start();
+                handoffThread = new Thread(HandoffLoop) { IsBackground = true };
+                handoffThread.Start();
             }
             catch (Exception ex)
             {
@@ -4536,6 +4625,36 @@ namespace FastDownloader
         {
             isRunning = false;
             try { listener.Stop(); } catch { }
+            lock (handoffLock) { if (handoffPipe != null) { handoffPipe.Dispose(); handoffPipe = null; } }
+        }
+
+        private void HandoffLoop()
+        {
+            while (isRunning)
+            {
+                try
+                {
+                    using (var pipe = NativeHandoffPipe.CreateServer())
+                    {
+                        lock (handoffLock)
+                        {
+                            if (!isRunning) return;
+                            handoffPipe = pipe;
+                        }
+                        pipe.WaitForConnection();
+                        string request = NativeHandoffPipe.ReadMessage(pipe, 10000);
+                        string response;
+                        try { response = HandleNativeIntercept(request); }
+                        catch { response = "{\"ok\":false,\"error\":\"Native download handoff failed\"}"; }
+                        NativeHandoffPipe.WriteMessage(pipe, response, 10000);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (isRunning) { Debug.WriteLine("Native handoff failed: " + ex.GetType().Name); Thread.Sleep(200); }
+                }
+                finally { lock (handoffLock) { handoffPipe = null; } }
+            }
         }
 
         private void ListenLoop()
@@ -5686,94 +5805,10 @@ namespace FastDownloader
                     }
 
                     // 15. INTERCEPT DOWNLOAD API (Pre-flight Confirmation)
-                    if (urlPath == "/api/intercept" && method == "POST")
+                    if (urlPath == "/api/intercept")
                     {
-                        var data = JsonHelper.ParseDict(requestBody);
-                        string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-                        var pendingRef = engine.GetPendingRefresh();
-                        if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
-                        {
-                            string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-                            string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-                            string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-                            bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
-                            engine.ClearPendingRefresh();
-                            if (refSuccess)
-                            {
-                                if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
-                                var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
-                                string refJson = JsonHelper.Serialize(refResult);
-                                byte[] refBytes = Encoding.UTF8.GetBytes(refJson);
-                                SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", refBytes.Length);
-                                writer.Write(refJson);
-                                writer.Flush();
-                                return;
-                            }
-                        }
-                        string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-                        string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
-                        string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
-                        string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
-                        string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
-                        string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-                        string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-                        string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-                        Dictionary<string, object> headers = null;
-                        if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
-                        {
-                            headers = (Dictionary<string, object>)data["headers"];
-                        }
-
-                        // Only automatic browser interceptions are deduplicated.
-                        // Explicit user-initiated requests may always download again.
-                        // Older extension versions did not send autoIntercept.
-                        // Only explicit/manual invocations are exempt from deduplication.
-                        bool userInitiated = data != null && (
-                            (data.ContainsKey("userInitiated") &&
-                             Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
-                            (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
-                        bool automatic = !userInitiated;
-                        if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
-                        {
-                            var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
-                            string ignoredJson = JsonHelper.Serialize(ignored);
-                            byte[] ignoredBytes = Encoding.UTF8.GetBytes(ignoredJson);
-                            SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", ignoredBytes.Length);
-                            writer.Write(ignoredJson);
-                            writer.Flush();
-                            return;
-                        }
-
-                        var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
-
-                        // Prompt Native IDM-Style Download Confirmation Dialog
-                        if (DownloaderAppContext.Instance != null)
-                        {
-                            DownloaderAppContext.Instance.PromptDownload(pending);
-                        }
-                        else
-                        {
-                            ThreadPool.QueueUserWorkItem(delegate
-                            {
-                                try
-                                {
-                                    DownloaderAppContext.LaunchDashboard(engine.AppDir);
-                                }
-                                catch { }
-                            });
-                        }
-
-                        if (onNotification != null)
-                        {
-                            onNotification("Download intercepted: " + pending.filename);
-                        }
-
-                        var respObj = new { ok = true, pending = pending };
-                        string json = JsonHelper.Serialize(respObj);
-                        byte[] bytes = Encoding.UTF8.GetBytes(json);
-                        SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", bytes.Length);
-                        writer.Write(json);
-                        writer.Flush();
+                        // Native handoff is available only over the current-user pipe.
+                        SendHeaders(writer, 403, "Forbidden", "text/plain", 0);
                         return;
                     }
 
@@ -6123,6 +6158,83 @@ namespace FastDownloader
                 currentAllowedOrigin = null;
                 try { client.Close(); } catch { }
             }
+        }
+
+        private string HandleNativeIntercept(string requestBody)
+        {
+    {
+        var data = JsonHelper.ParseDict(requestBody);
+        string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+        var pendingRef = engine.GetPendingRefresh();
+        if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
+        {
+            string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+            string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+            string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+            bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
+            engine.ClearPendingRefresh();
+            if (refSuccess)
+            {
+                if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
+                var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
+                return JsonHelper.Serialize(refResult);
+            }
+        }
+        string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+        string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
+        string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
+        string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
+        string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
+        string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+        string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+        string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+        Dictionary<string, object> headers = null;
+        if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
+        {
+            headers = (Dictionary<string, object>)data["headers"];
+        }
+
+        // Only automatic browser interceptions are deduplicated.
+        // Explicit user-initiated requests may always download again.
+        // Older extension versions did not send autoIntercept.
+        // Only explicit/manual invocations are exempt from deduplication.
+        bool userInitiated = data != null && (
+            (data.ContainsKey("userInitiated") &&
+             Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
+            (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
+        bool automatic = !userInitiated;
+        if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
+        {
+            var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
+            return JsonHelper.Serialize(ignored);
+        }
+
+        var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
+
+        // Prompt Native IDM-Style Download Confirmation Dialog
+        if (DownloaderAppContext.Instance != null)
+        {
+            DownloaderAppContext.Instance.PromptDownload(pending);
+        }
+        else
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    DownloaderAppContext.LaunchDashboard(engine.AppDir);
+                }
+                catch { }
+            });
+        }
+
+        if (onNotification != null)
+        {
+            onNotification("Download intercepted: " + pending.filename);
+        }
+
+        var respObj = new { ok = true, pendingId = pending.pendingId, pending = new { pendingId = pending.pendingId, filename = pending.filename } };
+        return JsonHelper.Serialize(respObj);
         }
 
         private static string SafeGetString(Dictionary<string, object> dict, string key, string fallback = "")
@@ -8719,58 +8831,11 @@ namespace FastDownloader
                     return JsonHelper.Serialize(probeRes);
                 }
 
-                if (action == "intercept")
+                if (action == "intercept" || action == "download")
                 {
                     EnsureAppRunning(appDir);
-                    try
-                    {
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6801/api/intercept");
-                        req.Method = "POST";
-                        req.ContentType = "application/json";
-                        req.Timeout = 10000;
-                        byte[] postData = Encoding.UTF8.GetBytes(json);
-                        req.ContentLength = postData.Length;
-                        using (Stream reqStream = req.GetRequestStream())
-                        {
-                            reqStream.Write(postData, 0, postData.Length);
-                        }
-                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        {
-                            return sr.ReadToEnd();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        return "{\"ok\":false,\"error\":\"" + ex.Message.Replace("\"", "\\\"") + "\"}";
-                    }
-                }
-
-                if (action == "download")
-                {
-                    EnsureAppRunning(appDir);
-                    try
-                    {
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6801/api/intercept");
-                        req.Method = "POST";
-                        req.ContentType = "application/json";
-                        req.Timeout = 5000;
-                        byte[] postData = Encoding.UTF8.GetBytes(json);
-                        req.ContentLength = postData.Length;
-                        using (Stream reqStream = req.GetRequestStream())
-                        {
-                            reqStream.Write(postData, 0, postData.Length);
-                        }
-                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        {
-                            return sr.ReadToEnd();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        return "{\"ok\":false,\"error\":\"" + ex.Message.Replace("\"", "\\\"") + "\"}";
-                    }
+                    try { return NativeHandoffPipe.Send(json); }
+                    catch { return "{\"ok\":false,\"error\":\"Authenticated local handoff unavailable; keep browser download\"}"; }
                 }
 
                 return "{\"ok\":true}";
