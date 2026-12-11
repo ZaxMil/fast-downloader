@@ -57,3 +57,12 @@ Every behavior change needs a failing regression case where practical, then pass
 - Content scripts, host permissions and web-accessible resources now cover HTTP/HTTPS only rather than all URL schemes. Removed the public inject.js resource; manifest-declared MAIN-world injection is retained. Local file page capture is intentionally not supported by the new scope.
 - Settings reads/writes and reload messages require the extension's own popup URL and extension ID. Only the boolean autoIntercept setting can be written by that message. Tests cover unauthorized senders, invalid settings, whitelisted writes and manifest scope.
 - Broad HTTP/HTTPS access and existing cookies/downloads/nativeMessaging permissions remain necessary for current automatic interception; per-site optional access requires a separately tested UX redesign. This change does not authenticate the desktop HTTP bridge or fully protect direct-download cookies. Full CI and real browser smoke tests are pending.
+
+## Native handoff checkpoint — 2026-12-12
+
+- Revision `7ce3accc51d8166f74da97ba204d65545a3def06` passed all four workflows (Windows assets, download regression, cross-platform preview, VPS).
+- Browser download interception now routes through the native host to a current-Windows-user named pipe. The pipe denies network logons, uses bounded framed UTF-8 messages and read/write timeouts. The old HTTP interception endpoint rejects requests.
+- Extension download and probe fallback no longer sends cookie-bearing requests to an unauthenticated TCP listener. Failed native handoff preserves the browser's download; users with broken native messaging must repair it. This is an intentional compatibility tradeoff, and requires mixed-version/upgrade testing.
+- Dashboard pending responses exclude raw cookie and header values. The dashboard still exposes necessary task metadata and the other HTTP endpoints remain outside this gate.
+- Windows pipe round-trip and malformed-frame tests added, plus updated interception regression coverage. Current-revision CI and real browser integration are pending.
+- This is OS account-level isolation, not proof of the exact executable or protection against a malicious process running as the same Windows user. Native host/server identity verification, authenticated dashboard commands, direct-file credentials/redirect safety, release signatures, and real-world update migration remain open. Do not claim the full security gate is complete.
