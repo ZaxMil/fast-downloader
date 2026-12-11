@@ -3208,7 +3208,7 @@ namespace FastDownloader
 
     public class UpdateManager
     {
-        public const string CurrentAppVersion = "0.1.31";
+        public const string CurrentAppVersion = "0.1.32";
         public const string GitHubRepoOwner = "ZaxMil";
         public const string GitHubRepoName = "fast-downloader";
 
@@ -3655,7 +3655,7 @@ namespace FastDownloader
 
             try
             {
-                string apiUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases?per_page=5";
+                string apiUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases?per_page=30";
                 using (WebClient wc = new WebClient())
                 {
                     wc.Headers["User-Agent"] = "FastDownloader-App/" + CurrentAppVersion;
@@ -3665,11 +3665,7 @@ namespace FastDownloader
                     try
                     {
                         object parsed = JsonHelper.DeserializeObject(json);
-                        ArrayList aList = parsed as ArrayList;
-                        object[] aArr = parsed as object[];
-                        if (aList != null && aList.Count > 0) dict = aList[0] as Dictionary<string, object>;
-                        else if (aArr != null && aArr.Length > 0) dict = aArr[0] as Dictionary<string, object>;
-                        else dict = parsed as Dictionary<string, object>;
+                        dict = SelectWindowsRelease(parsed);
                     }
                     catch { }
 
@@ -3731,6 +3727,38 @@ namespace FastDownloader
             }
 
             return result;
+        }
+
+        private static Dictionary<string, object> SelectWindowsRelease(object parsed)
+        {
+            var entries = parsed as System.Collections.IEnumerable;
+            if (entries == null) return null;
+            Dictionary<string, object> best = null;
+            Version bestVersion = new Version(0, 0, 0);
+            foreach (object item in entries)
+            {
+                var release = item as Dictionary<string, object>;
+                if (release == null || !release.ContainsKey("tag_name") ||
+                    !release.ContainsKey("assets") ||
+                    (release.ContainsKey("draft") && Convert.ToBoolean(release["draft"])) ||
+                    (release.ContainsKey("prerelease") && Convert.ToBoolean(release["prerelease"]))) continue;
+                string tag = Convert.ToString(release["tag_name"]);
+                if (!Regex.IsMatch(tag, @"^v[0-9]+\.[0-9]+\.[0-9]+$")) continue;
+                Version version;
+                if (!Version.TryParse(tag.Substring(1), out version) || version <= bestVersion) continue;
+                var assets = release["assets"] as System.Collections.IEnumerable;
+                if (assets == null) continue;
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object asset in assets)
+                {
+                    var info = asset as Dictionary<string, object>;
+                    if (info != null && info.ContainsKey("name")) names.Add(Convert.ToString(info["name"]));
+                }
+                if (!names.Contains("FastDownloader.exe") || !names.Contains("fast-downloader-extension.zip") || !names.Contains("fast-downloader-ui.zip")) continue;
+                best = release;
+                bestVersion = version;
+            }
+            return best;
         }
 
         private static Version ParseVersionSafe(string ver)
