@@ -50,3 +50,10 @@ Every behavior change needs a failing regression case where practical, then pass
 - Three added regression tests cover browser scope, source guards and executable Windows cookie-helper behavior. Full current-revision CI and authenticated real-world smoke tests are pending.
 - Compatibility trade-off: HTTP authentication cookies and cross-host social-site cookie substitution are no longer handed off by the extension; users may need to initiate downloads from the original authorized HTTPS page.
 - Remaining: authenticated IPC, full browser cookie metadata (domain/path/expiry), direct-file engine cookie/redirect safety, encryption or secret-store design where necessary, least-privilege extension permissions, signed releases. Do not mark the security gate complete.
+
+## Extension privilege checkpoint — 2026-12-11
+
+- Revision `67fc9f83a21769c9be61ade5835fb5f27b3d31bc`: cross-platform preview and VPS checks passed; Windows asset build and download regression checks failed on the same obsolete source assertion in smart_updater.test.cjs (it expected the deleted legacy cookie writer). Updated that assertion to require the new BOM-free private cookie helper, fresh paths and cleanup; did not remove the encoding requirement.
+- Content scripts, host permissions and web-accessible resources now cover HTTP/HTTPS only rather than all URL schemes. Removed the public inject.js resource; manifest-declared MAIN-world injection is retained. Local file page capture is intentionally not supported by the new scope.
+- Settings reads/writes and reload messages require the extension's own popup URL and extension ID. Only the boolean autoIntercept setting can be written by that message. Tests cover unauthorized senders, invalid settings, whitelisted writes and manifest scope.
+- Broad HTTP/HTTPS access and existing cookies/downloads/nativeMessaging permissions remain necessary for current automatic interception; per-site optional access requires a separately tested UX redesign. This change does not authenticate the desktop HTTP bridge or fully protect direct-download cookies. Full CI and real browser smoke tests are pending.
