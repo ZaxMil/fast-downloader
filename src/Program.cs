@@ -5126,7 +5126,7 @@ namespace FastDownloader
                         var result = new Dictionary<string, object>
                         {
                             { "tasks", unifiedList },
-                            { "pending", engine.GetPendingDownloads() }
+                            { "pending", GetPublicPendingDownloads() }
                         };
                         string json = JsonHelper.Serialize(result);
                         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -5815,7 +5815,7 @@ namespace FastDownloader
                     // 16. GET PENDING INTERCEPTIONS API
                     if (urlPath == "/api/intercept/pending" && method == "GET")
                     {
-                        var list = engine.GetPendingDownloads();
+                        var list = GetPublicPendingDownloads();
                         var respObj = new { ok = true, pending = list };
                         string json = JsonHelper.Serialize(respObj);
                         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -6158,6 +6158,17 @@ namespace FastDownloader
                 currentAllowedOrigin = null;
                 try { client.Close(); } catch { }
             }
+        }
+
+        private object GetPublicPendingDownloads()
+        {
+            // The dashboard needs display metadata, not the browser's cookies or headers.
+            return engine.GetPendingDownloads().Select(p => new
+            {
+                p.pendingId, p.automaticIntercept, p.url, p.title, p.filename,
+                p.size, p.sizeFormatted, p.type, p.category, p.resumable,
+                p.quality, p.thumbnail, p.createdAt
+            }).ToArray();
         }
 
         private string HandleNativeIntercept(string requestBody)
