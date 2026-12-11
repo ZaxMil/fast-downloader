@@ -179,3 +179,58 @@ test('Windows cookie helper restricts host, creates private jar and removes it',
     assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('extension only injects into HTTP(S) pages and does not expose inject.js', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../../extension/manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.host_permissions, ['http://*/*', 'https://*/*']);
+  for (const script of manifest.content_scripts) assert.deepEqual(script.matches, manifest.host_permissions);
+  for (const resource of manifest.web_accessible_resources) {
+    assert.deepEqual(resource.matches, manifest.host_permissions);
+    assert.ok(!resource.resources.includes('inject.js'));
+  }
+  assert.ok(manifest.content_scripts.some(script => script.world === 'MAIN' && script.js.includes('inject.js')));
+});
+
+test('only the official extension popup can change settings or reload', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../extension/background.js'), 'utf8');
+  const start = source.indexOf('function isExtensionPopup(sender)');
+  const end = source.indexOf('// In-memory cache', start);
+  const reloadStart = source.indexOf('// Listen for explicit reload message');
+  const reloadEnd = source.indexOf('sendHeartbeat();', reloadStart);
+  assert.ok(start >= 0 && end > start && reloadStart >= 0 && reloadEnd > reloadStart);
+  const handlers = [], writes = [];
+  let reloads = 0;
+  const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const popup = 'chrome-extension://' + id + '/popup.html';
+  const context = {
+    chrome: {
+      runtime: { id, getURL: file => 'chrome-extension://' + id + '/' + file, lastError: null,
+        onMessage: { addListener: fn => handlers.push(fn) }, reload: () => { reloads++; } },
+      storage: { local: { get: (defaults, cb) => cb(defaults), set: (data, cb) => { writes.push(JSON.stringify(data)); cb(); } } }
+    },
+    cachedAutoIntercept: true,
+    setTimeout: fn => fn()
+  };
+  require('node:vm').runInNewContext(source.slice(start, end) + '\n' + source.slice(reloadStart, reloadEnd), context);
+  assert.equal(handlers.length, 2);
+  const call = (index, message, sender) => {
+    let reply;
+    handlers[index](message, sender, result => { reply = result; });
+    return reply;
+  };
+  const settings = { type: 'FD_SET_SETTINGS', settings: { autoIntercept: false, unknown: 'discard' } };
+  const page = { id, url: 'https://example.test/' };
+  const trusted = { id, url: popup };
+  assert.equal(call(0, settings, page).ok, false);
+  assert.equal(call(0, settings, { id: 'other', url: popup }).ok, false);
+  assert.equal(call(0, { type: 'FD_GET_SETTINGS' }, page).ok, false);
+  assert.equal(call(1, { type: 'FD_RELOAD_EXTENSION' }, page).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal(reloads, 0);
+  assert.equal(call(0, { type: 'FD_SET_SETTINGS', settings: { autoIntercept: 'false' } }, trusted).ok, false);
+  assert.equal(call(0, settings, trusted).ok, true);
+  assert.deepEqual(writes, ['{"autoIntercept":false}']);
+  assert.equal(context.cachedAutoIntercept, false);
+  assert.equal(call(1, { type: 'FD_RELOAD_EXTENSION' }, trusted).ok, true);
+  assert.equal(reloads, 1);
+});
