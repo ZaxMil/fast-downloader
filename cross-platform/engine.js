@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { once } = require('node:events');
+const { Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const { spawn, spawnSync } = require('node:child_process');
 
 const MEDIA_HOSTS = /(^|\.)((youtube\.com)|(youtu\.be)|(facebook\.com)|(fb\.watch)|(instagram\.com)|(tiktok\.com)|(vimeo\.com)|(twitter\.com)|(x\.com))$/i;
@@ -80,14 +81,14 @@ class DownloadManager {
       if (err.code !== 'ENOENT') process.stderr.write('Cannot load saved tasks: ' + err.message + '\n');
     }
   }
-  save() {
+  save(strict = false) {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     const tmp = this.stateFile + '.tmp';
     try {
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, tasks: [...this.tasks.values()] }, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, this.stateFile);
-    } catch (err) { process.stderr.write('Cannot save tasks: ' + err.message + '\n'); }
+    } catch (err) { process.stderr.write('Cannot save tasks: ' + err.message + '\n'); if (strict) throw err; }
   }
   scheduleSave() {
     if (!this.saveTimer) {
@@ -126,9 +127,10 @@ class DownloadManager {
     if (!task) throw new Error('Download task not found');
     if (task.status === 'complete') return task;
     if (this.active.has(gid)) {
-      // A previous paused process may still be closing. Restart once it exits.
-      this.active.get(gid).restartAfterStop = true;
-      task.status = 'paused';
+      // Resume is idempotent while the current transfer is healthy.
+      // Queue a restart only if pause already aborted the active job.
+      const job = this.active.get(gid);
+      if (job.controller.signal.aborted) job.restartAfterStop = true;
       return task;
     }
     task.status = 'downloading';
@@ -193,58 +195,111 @@ class DownloadManager {
   async runHttp(task, signal) {
     let offset = 0;
     try { offset = fs.statSync(task.filePath).size; } catch {}
-    let url = task.url;
-    let response;
-    for (let hop = 0; hop < 6; hop++) {
-      if (this.urlGuard) await this.urlGuard(url);
-      response = await fetch(url, {
-        signal, redirect: 'manual',
-        headers: offset ? { Range: 'bytes=' + offset + '-' } : {},
-      });
-      if (![301, 302, 303, 307, 308].includes(response.status)) break;
-      const next = response.headers.get('location');
-      if (!next) throw new Error('Redirect without Location header');
-      url = validateUrl(new URL(next, url).href).href;
-    }
-    if ([301, 302, 303, 307, 308].includes(response.status)) throw new Error('Too many redirects');
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    let append = offset > 0 && response.status === 206;
-    if (append) {
-      const range = response.headers.get('content-range') || '';
-      if (!range.startsWith('bytes ' + offset + '-')) throw new Error('Server returned an invalid resume range');
-    }
-    if (!append) offset = 0; // Range ignored: restart safely, never append duplicate bytes.
-    const length = Number(response.headers.get('content-length')) || 0;
-    task.totalLength = length ? length + offset : 0;
-    if (this.maxFileBytes && task.totalLength > this.maxFileBytes) throw new Error('File exceeds the server download size limit');
-    task.completedLength = offset;
-    task.connections = 1;
-    const stream = fs.createWriteStream(task.filePath, { flags: append ? 'a' : 'w' });
-    let streamError = null;
-    stream.on('error', err => { streamError = err; });
-    let sampleTime = Date.now(), sampleBytes = offset;
-    try {
-      for await (const chunk of response.body) {
-        if (signal.aborted) throw new Error('Download paused');
-        if (streamError) throw streamError;
-        if (!stream.write(chunk)) await once(stream, 'drain');
-        task.completedLength += chunk.length;
-        if (this.maxFileBytes && task.completedLength > this.maxFileBytes) throw new Error('File exceeds the server download size limit');
-        const now = Date.now();
-        if (now - sampleTime >= 400) {
-          task.downloadSpeed = Math.max(0, Math.round((task.completedLength - sampleBytes) * 1000 / (now - sampleTime)));
-          sampleTime = now;
-          sampleBytes = task.completedLength;
-          task.progress = task.totalLength ? Math.min(100, Math.round(task.completedLength * 100 / task.totalLength)) : 0;
-          task.eta = task.downloadSpeed && task.totalLength ? Math.max(0, Math.ceil((task.totalLength - task.completedLength) / task.downloadSpeed)) : 0;
-          this.scheduleSave();
+    // Only resume a representation whose identity was recorded before writing bytes.
+    // Weak or absent validators cannot prove that a partial file is still current.
+    const isStrong = value => typeof value === 'string' && /^"[^"]*"$/.test(value);
+    let canResume = offset > 0 && isStrong(task.resumeETag) && typeof task.resumeUrl === 'string';
+    let url, response, append = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      url = task.url;
+      const headers = { 'Accept-Encoding': 'identity' };
+      if (canResume) {
+        headers.Range = 'bytes=' + offset + '-';
+        headers['If-Range'] = task.resumeETag;
+      }
+      for (let hop = 0; hop < 6; hop++) {
+        if (this.urlGuard) await this.urlGuard(url);
+        response = await fetch(url, { signal, redirect: 'manual', headers });
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const next = response.headers.get('location');
+        if (response.body) await response.body.cancel();
+        if (!next) throw new Error('Redirect without Location header');
+        url = validateUrl(new URL(next, url).href).href;
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) throw new Error('Too many redirects');
+      if (canResume && (response.status === 206 || response.status === 416)) {
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
+        const expected = Number(response.headers.get('content-length'));
+        append = response.status === 206 && url === task.resumeUrl &&
+          response.headers.get('etag') === task.resumeETag && range !== null &&
+          Number(range[1]) === offset && Number(range[2]) === Number(range[3]) - 1 &&
+          Number(range[2]) >= offset && expected === Number(range[2]) - offset + 1;
+        if (!append) {
+          if (response.body) await response.body.cancel();
+          canResume = false;
+          continue;
         }
       }
+      break;
+    }
+    if (!response.ok) { if (response.body) await response.body.cancel(); throw new Error('HTTP ' + response.status); }
+    if (!append && response.status !== 200) { if (response.body) await response.body.cancel(); throw new Error('Unexpected partial response'); }
+    const encoding = response.headers.get('content-encoding');
+    if (encoding && encoding.toLowerCase() !== 'identity') {
+      if (response.body) await response.body.cancel();
+      throw new Error('Server returned an unsupported content encoding');
+    }
+    if (!append) offset = 0;
+    const length = Number(response.headers.get('content-length')) || 0;
+    task.totalLength = length ? length + offset : 0;
+    if (this.maxFileBytes && task.totalLength > this.maxFileBytes) {
+      if (response.body) await response.body.cancel();
+      throw new Error('File exceeds the server download size limit');
+    }
+    if (!append) {
+      // Invalidate old bytes before persisting the new representation identity.
+      // If persistence fails, do not write any bytes for the new representation.
+      try {
+        fs.closeSync(fs.openSync(task.filePath, 'w'));
+        const etag = response.headers.get('etag');
+        task.resumeETag = isStrong(etag) ? etag : null;
+        task.resumeUrl = task.resumeETag ? url : null;
+        this.save(true);
+      } catch (err) {
+        if (response.body) await response.body.cancel();
+        throw err;
+      }
+    }
+    task.completedLength = offset;
+    task.connections = 1;
+    task.progress = task.totalLength ? Math.min(100, Math.round(offset * 100 / task.totalLength)) : 0;
+    let sampleTime = Date.now(), sampleBytes = offset;
+    const meter = new Transform({
+      transform: (chunk, encoding, callback) => {
+        const next = task.completedLength + chunk.length;
+        if (this.maxFileBytes && next > this.maxFileBytes) {
+          callback(new Error('File exceeds the server download size limit'));
+          return;
+        }
+        if (task.totalLength && next > task.totalLength) {
+          callback(new Error('Response exceeds the expected download length'));
+          return;
+        }
+        task.completedLength = next;
+        const now = Date.now();
+        if (now - sampleTime >= 400) {
+          task.downloadSpeed = Math.max(0, Math.round((next - sampleBytes) * 1000 / (now - sampleTime)));
+          sampleTime = now;
+          sampleBytes = next;
+          task.progress = task.totalLength ? Math.min(100, Math.round(next * 100 / task.totalLength)) : 0;
+          task.eta = task.downloadSpeed && task.totalLength ? Math.max(0, Math.ceil((task.totalLength - next) / task.downloadSpeed)) : 0;
+          this.scheduleSave();
+        }
+        callback(null, chunk);
+      }
+    });
+    // Pipeline propagates write/close failures and tears down both ends on abort.
+    // Completion is not reported until the destination has finished successfully.
+    try {
+      await pipeline(response.body, meter, fs.createWriteStream(task.filePath, { flags: append ? 'a' : 'w' }), { signal });
       if (task.totalLength && task.completedLength !== task.totalLength) throw new Error('Incomplete download');
     } finally {
-      await new Promise(resolve => stream.end(resolve));
+      // Reconcile buffered byte counts with actual file contents after errors or pause.
+      try { task.completedLength = fs.statSync(task.filePath).size; } catch { task.completedLength = 0; }
+      task.progress = task.totalLength ? Math.min(100, Math.round(task.completedLength * 100 / task.totalLength)) : 0;
     }
   }
+
   async runMedia(task, signal) {
     if (!this.ytdlp) throw new Error('yt-dlp is not installed. Install yt-dlp to download supported videos.');
     const output = task.name.startsWith('Media ') ? '%(title).180B [%(id)s].%(ext)s' : task.name;
@@ -295,7 +350,8 @@ class DownloadManager {
     }
   }
   stop() {
-    for (const t of this.tasks.values()) if (t.status === 'downloading') this.pause(t.gid);
+    // Cancel queued restarts as well as active transfers.
+    for (const gid of this.active.keys()) if (this.tasks.has(gid)) this.pause(gid);
     this.save();
   }
 }

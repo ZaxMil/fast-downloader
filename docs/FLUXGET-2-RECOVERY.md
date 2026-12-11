@@ -1,0 +1,68 @@
+# FluxGet 2.0 — Engineering recovery
+
+Baseline: main at 4d696ca9a49e38b0c4f174e8eff5786d857213b3 (v0.1.31). This recovery branch is not a public release. No existing features, download history, settings, or supported platforms may be removed without explicit approval and a migration plan.
+
+## Work order and exit gates
+
+| Gate | Required work | Acceptance evidence |
+| --- | --- | --- |
+| 0 Baseline | Inventory existing Windows, browser, cross-platform, VPS, Android and prototype branches; measure current size, startup, whole-process-tree RAM and CPU on Windows | Recorded reproducible measurements and feature compatibility matrix |
+| 1 Security | Own only engine processes; authenticated local IPC; exact extension identity; least privilege permissions; scoped credential storage and cleanup; bounded request parser; URL/redirect safety; signed releases and third-party notices | Unrelated processes survive; unauthorized callers denied; Unicode and oversized requests tested; no residual plaintext secrets; signature failure rejected |
+| 2 Reliability | Explicit transfer state machine; validated resume; atomic persistent tasks and history; deduplication and ownership handoff; disk-space handling; crash recovery; accurate progress; expired link refresh | Deterministic fixture tests for changed resources, disconnects, retries, pause/resume, Unicode, disk full, 50 GB transfers, and unexpected shutdown |
+| 3 Architecture | Benchmark a minimal Rust/Tauri prototype against browser-free WPF and legacy application; choose using evidence; define common engine interface; SQLite migrations; event-driven UI; modular boundaries | A working prototype and recorded tradeoffs; no required Electron runtime or external browser; tested reversible import of legacy data |
+| 4 Optimization | Optional media engines, lazy loading, virtualization, no busy polling; incremental updates with verification and rollback | Core installer <=10 MB target (exclude optional engines; disclose prerequisites and full install footprint); entire process tree <=50 MB idle RAM target; <=0.5% idle CPU; <=2 seconds startup; 100,000 records responsive. Targets not yet verified |
+| 5 Release | Windows clean-install and upgrade tests; rollback; code signing; extension distribution; legal notice; cross-platform regression checks; independent review | Zero known critical defects; CI green; artifact checksum/signature verified; real Windows smoke tests and beta feedback before any stable release |
+
+## Branch reconciliation
+
+- PR #32: legal notice, review and validate separately; maintain MIT rights.
+- PR #31: branding-only work; integrate after checking overlap and behavior.
+- PR #25: browser-free WPF prototype; compare against Tauri, not automatically merge.
+- PR #10: Android foundation; keep independent until shared-core contracts are stable.
+- Preserve cross-platform and VPS functionality; reconcile shared HTTP behavior and resource limits before changing distribution.
+- The user's local Windows checkout is not yet verified; no assumption that main represents unpublished work.
+
+## Initial recovery changes
+
+- Windows engine lifecycle: remove process-name-wide termination; manage the owned child only, serialize setup/start/stop, log failures. Port conflicts now fail safely rather than terminate another app; dynamic port allocation and orphan recovery remain open.
+- Cross-platform HTTP engine: resume only with a matching strong ETag, final URL and validated range; restart when identity is unknown or changed. This can cost bandwidth on servers without validators, intentionally favoring correctness. Verify shared VPS behavior.
+- Regression fixture tests: strong-validator resume, legacy partial restart, changed-ETag restart, source-level guard against process-name termination.
+- Existing legal and branding changes are deliberately not merged here.
+
+## Permanent engineering rules
+
+Every behavior change needs a failing regression case where practical, then passing tests and independent review. Do not publish from an unreviewed branch. Do not store tokens/cookies in diagnostics. Avoid broad process termination, new dependencies without justification, duplicate state owners, or silent errors. Measure real performance rather than promise arbitrary numbers. Preserve the stable version until migration and rollback are demonstrated. Never claim a gate is passed without evidence.
+
+## Recovery checkpoint — 2026-12-10
+
+- Previous revision `3481a0dbc1b8962344d1a28c3eef2e4b010abb1d`: all four workflows passed (Windows release assets, download regression, cross-platform preview, VPS checks).
+- Windows bridge now decodes exact UTF-8 byte lengths, rejects invalid/truncated bodies, duplicate critical headers, unsupported transfer encoding and excessive payloads (8 MiB body, 32 KiB aggregate headers); socket read/write inactivity timeouts are 10 seconds.
+- Browser-origin filtering now allows only the official extension ID and dashboard origins on port 6801. Requests with no Origin remain compatible with native clients; browser-origin filtering is not local-process authentication. A cross-site request without a trusted origin is rejected.
+- Added source checks and Windows-only executable helper tests for Unicode, malformed input and origin filtering. Latest full CI and real browser/installer smoke tests still required.
+- Remaining security gate: authenticated IPC for native clients, narrower extension permissions, safe cookie lifecycle, absolute request deadlines/concurrency limits, safe URL destinations, update authenticity. Do not claim this gate is complete.
+
+## Security checkpoint — video cookie lifecycle
+
+- Previous revision `2283984d9bb385749da87a407e03d04f47c15ad9` passed all four automated workflows.
+- Video downloads and metadata probes use unique per-run cookie files in a current-user ACL-protected directory, rather than persistent installation-folder files or raw cookie values in extractor command lines. Files are removed after process exit and in finally blocks; startup attempts cleanup of recognized legacy files and abandoned directories. Cleanup is best effort, not secure erasure.
+- Browser cookie queries use the actual HTTPS destination. Video URL rewrites discard cookies on cross-host changes; flattened cookies are represented without broadening their declared domain to sibling hosts. Actual extractor redirect behavior still needs integration testing.
+- Queued/paused/retriable video tasks retain their session information in memory only. Completed/removed tasks release their reference. The extractor still needs a plaintext file while running; this is access restriction and lifecycle control, not encryption. Authenticated video error logs omit raw diagnostics.
+- Three added regression tests cover browser scope, source guards and executable Windows cookie-helper behavior. Full current-revision CI and authenticated real-world smoke tests are pending.
+- Compatibility trade-off: HTTP authentication cookies and cross-host social-site cookie substitution are no longer handed off by the extension; users may need to initiate downloads from the original authorized HTTPS page.
+- Remaining: authenticated IPC, full browser cookie metadata (domain/path/expiry), direct-file engine cookie/redirect safety, encryption or secret-store design where necessary, least-privilege extension permissions, signed releases. Do not mark the security gate complete.
+
+## Extension privilege checkpoint — 2026-12-11
+
+- Revision `67fc9f83a21769c9be61ade5835fb5f27b3d31bc`: cross-platform preview and VPS checks passed; Windows asset build and download regression checks failed on the same obsolete source assertion in smart_updater.test.cjs (it expected the deleted legacy cookie writer). Updated that assertion to require the new BOM-free private cookie helper, fresh paths and cleanup; did not remove the encoding requirement.
+- Content scripts, host permissions and web-accessible resources now cover HTTP/HTTPS only rather than all URL schemes. Removed the public inject.js resource; manifest-declared MAIN-world injection is retained. Local file page capture is intentionally not supported by the new scope.
+- Settings reads/writes and reload messages require the extension's own popup URL and extension ID. Only the boolean autoIntercept setting can be written by that message. Tests cover unauthorized senders, invalid settings, whitelisted writes and manifest scope.
+- Broad HTTP/HTTPS access and existing cookies/downloads/nativeMessaging permissions remain necessary for current automatic interception; per-site optional access requires a separately tested UX redesign. This change does not authenticate the desktop HTTP bridge or fully protect direct-download cookies. Full CI and real browser smoke tests are pending.
+
+## Native handoff checkpoint — 2026-12-12
+
+- Revision `7ce3accc51d8166f74da97ba204d65545a3def06` passed all four workflows (Windows assets, download regression, cross-platform preview, VPS).
+- Browser download interception now routes through the native host to a current-Windows-user named pipe. The pipe denies network logons, uses bounded framed UTF-8 messages and read/write timeouts. The old HTTP interception endpoint rejects requests.
+- Extension download and probe fallback no longer sends cookie-bearing requests to an unauthenticated TCP listener. Failed native handoff preserves the browser's download; users with broken native messaging must repair it. This is an intentional compatibility tradeoff, and requires mixed-version/upgrade testing.
+- Dashboard pending responses exclude raw cookie and header values. The dashboard still exposes necessary task metadata and the other HTTP endpoints remain outside this gate.
+- Windows pipe round-trip and malformed-frame tests added, plus updated interception regression coverage. Current-revision CI and real browser integration are pending.
+- This is OS account-level isolation, not proof of the exact executable or protection against a malicious process running as the same Windows user. Native host/server identity verification, authenticated dashboard commands, direct-file credentials/redirect safety, release signatures, and real-world update migration remain open. Do not claim the full security gate is complete.

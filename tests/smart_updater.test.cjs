@@ -67,7 +67,7 @@ assert.match(cs, /HasActiveDownloads\(out activeReason\)/, 'Automatic installs m
 assert.match(cs, /SetBridgeStopAction\(bridge\.Stop\)/, 'App update must explicitly stop the local API bridge');
 assert.match(cs, /stopBridgeForUpdate\(\)/, 'Update handoff must release the bridge before exiting');
 
-assert.match(cs, /CurrentAppVersion = "0\.1\.31"/, 'Version bump is required for installed app updates');
+assert.match(cs, /CurrentAppVersion = "0\.1\.32"/, 'Version bump is required for installed app updates');
 assert.match(cs, /this\.CachedYtDlpVersion = "Not checked";/, 'No yt-dlp binary executed on startup');
 assert.match(cs, /this\.CachedAria2Version = "Not checked";/, 'No aria2 version process during startup');
 assert.match(cs, /var res = UpdateYtDlp\(false\);/, 'Automatic engine updates must check upstream version first');
@@ -98,13 +98,16 @@ assert.match(bootstrap, /Get-VerifiedReleaseAsset/, 'Recovery bootstrap must ver
 assert.match(bootstrap, /api\/tasks/, 'Recovery bootstrap must refuse active downloads');
 assert.match(bootstrap, /apply-update\.ps1/, 'Recovery bootstrap must use the verified in-place updater');
 
-assert.match(cs, /CurrentAppVersion = "0\.1\.31"/, 'Updater release version is advanced');
-const cookieStart = cs.indexOf('sb.AppendLine("# Netscape HTTP Cookie File")');
-const cookieEnd = cs.indexOf('extraHeaders += " --cookies', cookieStart);
-assert(cookieStart >= 0 && cookieEnd > cookieStart, 'yt-dlp cookie export block must exist');
+assert.match(cs, /CurrentAppVersion = "0\.1\.32"/, 'Updater release version is advanced');
+const cookieStart = cs.indexOf('internal sealed class VideoCookieFile : IDisposable');
+const cookieEnd = cs.indexOf('public class YtTaskInfo', cookieStart);
+assert(cookieStart >= 0 && cookieEnd > cookieStart, 'Scoped yt-dlp cookie helper must exist');
 const cookieExport = cs.slice(cookieStart, cookieEnd);
-assert.match(cookieExport, /File\.WriteAllText\(cookieFile, sb\.ToString\(\), new UTF8Encoding\(false\)\)/, 'yt-dlp cookie files must be UTF-8 without a BOM');
+assert.match(cookieExport, /new StreamWriter\(file, new UTF8Encoding\(false\)\)/, 'yt-dlp cookie files must be UTF-8 without a BOM');
 assert.doesNotMatch(cookieExport, /Encoding\.UTF8\)/, 'Do not write a BOM into Netscape cookie files');
+assert.match(cookieExport, /FileMode\.CreateNew/, 'Cookie files must use fresh paths');
+assert.match(cs, /if \(cookieLease != null\) cookieLease\.Dispose\(\)/, 'Download cookie lease must be cleaned up');
+assert.match(cs, /if \(probeCookieLease != null\) probeCookieLease\.Dispose\(\)/, 'Probe cookie lease must be cleaned up');
 
 const dashboardLauncher = cs.slice(cs.indexOf('public static void LaunchDashboard(string appDir)'), cs.indexOf('private void CheckSchedulerTick()'));
 assert.match(dashboardLauncher, /FileName = browser/, 'Dashboard launches a standalone browser app host');

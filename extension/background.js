@@ -14,16 +14,14 @@ const INTERCEPT_EXTENSIONS = new Set([
 ]);
 
 // 1. EXTRACT COOKIES FOR TARGET URL
-async function getCookiesForUrl(url, referer = "") {
-  let cookieTarget = url;
-  if (url && (url.includes("facebook.com") || url.includes("fb.watch") || url.includes("fbcdn.net") || (referer && referer.includes("facebook.com")))) {
-    cookieTarget = "https://www.facebook.com/";
-  } else if (url && (url.includes("instagram.com") || url.includes("cdninstagram.com") || (referer && referer.includes("instagram.com")))) {
-    cookieTarget = "https://www.instagram.com/";
-  }
-  if (!cookieTarget || typeof cookieTarget !== "string" || !cookieTarget.startsWith("http")) return "";
+async function getCookiesForUrl(url) {
+  // Query only the actual HTTPS destination, not a social site mentioned in
+  // another URL, query parameter or referrer. Never replay its login cookies
+  // on a different host.
   try {
-    const cookies = await chrome.cookies.getAll({ url: cookieTarget });
+    const target = new URL(url);
+    if (target.protocol !== "https:" || target.username || target.password) return "";
+    const cookies = await chrome.cookies.getAll({ url: target.href });
     if (!cookies || !cookies.length) return "";
     return cookies.map(c => `${c.name}=${c.value}`).join("; ");
   } catch (err) {
@@ -94,7 +92,7 @@ async function sendViaNativeMessaging(payload) {
 async function sendDownloadToApp({ url, title, type = "auto", quality = "best", referer = "", filename = "", subfolder = "", category = "" }) {
   if (!url) return { ok: false, error: "Missing URL" };
 
-  const cookies = await getCookiesForUrl(url, referer);
+  const cookies = await getCookiesForUrl(url);
   const clientHeaders = getBrowserClientHeaders(url, referer);
 
   const payload = {
@@ -121,25 +119,11 @@ async function sendDownloadToApp({ url, title, type = "auto", quality = "best", 
       return { ok: true, data: nativeRes, transport: "native" };
     }
   } catch (err) {
-    console.warn("[FastDownloader] Native messaging attempt error, falling back to HTTP:", err);
+    console.warn("[FastDownloader] Native messaging attempt failed:", err);
   }
 
-  // 2. Fallback: Localhost HTTP Bridge (Port 6801)
-  try {
-    const resp = await fetch(`${FD_API_BASE}/api/intercept`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json().catch(() => null);
-    if (resp.ok && data && data.ok === true && (data.pending || data.pendingId || data.gid || data.refreshed)) {
-      return { ok: true, data: data, transport: "http" };
-    }
-    return { ok: false, error: (data && data.error) || "FastDownloader did not accept the download" };
-  } catch (err) {
-    console.warn("FastDownloader daemon not reachable on port 6801:", err);
-    return { ok: false, error: "App unreachable" };
-  }
+  // Do not send browser credentials to unauthenticated localhost HTTP.
+  return { ok: false, error: "Secure native handoff unavailable. Open or repair FluxGet and try again." };
 }
 
 // 2.5 OPEN FASTDOWNLOADER APP (Native Launch & Focus with HTTP Fallback)
@@ -397,8 +381,17 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// Settings and extension lifecycle controls belong to the extension's own UI,
+// not content scripts running on arbitrary websites.
+function isExtensionPopup(sender) {
+  return !!sender && sender.id === chrome.runtime.id &&
+    typeof sender.url === "string" &&
+    sender.url === chrome.runtime.getURL("popup.html");
+}
+
 // 4. CONTENT & POPUP MESSAGE BUS
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || typeof request.type !== "string") return false;
   if (request.type === "FD_OPEN_APP") {
     openFastDownloaderApp().then(res => sendResponse(res));
     return true;
@@ -445,25 +438,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
       } catch (e) {}
 
-      // Fallback to HTTP API
-      try {
-        const resp = await fetch(`${FD_API_BASE}/api/probe`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(probePayload)
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          return sendResponse({ ok: true, data: data });
-        }
-      } catch (e) {}
-
+      // The native probe is the only transport for browser credentials.
       sendResponse({ ok: false, error: "Probe unavailable" });
     })();
     return true;
   }
 
   if (request.type === "FD_GET_SETTINGS") {
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
     chrome.storage.local.get({ autoIntercept: true }, (items) => {
       sendResponse(items);
     });
@@ -471,10 +453,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.type === "FD_SET_SETTINGS") {
-    if (request.settings && typeof request.settings.autoIntercept === "boolean") {
-      cachedAutoIntercept = request.settings.autoIntercept;
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
+    if (!request.settings || typeof request.settings.autoIntercept !== "boolean") {
+      sendResponse({ ok: false, error: "Invalid settings" });
+      return false;
     }
-    chrome.storage.local.set(request.settings, () => {
+    const autoIntercept = request.settings.autoIntercept;
+    chrome.storage.local.set({ autoIntercept }, () => {
+      if (chrome.runtime.lastError) { sendResponse({ ok: false, error: "Could not save settings" }); return; }
+      cachedAutoIntercept = autoIntercept;
       sendResponse({ ok: true });
     });
     return true;
@@ -552,7 +539,7 @@ async function handleDownloadIntercept(item) {
     // Browser may finish a small file while cookies are being resolved.
     // Never issue a delayed confirmation for an already completed transfer.
     if (item.state === "complete" || item.state === "interrupted") return;
-    const cookies = await getCookiesForUrl(targetUrl, item.referrer || "");
+    const cookies = await getCookiesForUrl(targetUrl);
     const priorState = await chrome.downloads.search({ id: item.id }).catch(() => []);
     if (!priorState.length || priorState[0].state !== "in_progress") return;
     const payload = {
@@ -575,22 +562,6 @@ async function handleDownloadIntercept(item) {
     if (nativeRes && nativeRes.ok === true &&
         (nativeRes.pending || nativeRes.pendingId || nativeRes.gid || nativeRes.refreshed)) {
       accepted = true;
-    }
-
-    if (!accepted) {
-      try {
-        const resp = await fetch(`${FD_API_BASE}/api/intercept`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
-        const data = await resp.json().catch(() => null);
-        if (data && data.suppressed) return;
-        accepted = !!(resp.ok && data && data.ok === true &&
-          (data.pending || data.pendingId || data.gid || data.refreshed));
-      } catch (e) {
-        console.warn("[FastDownloader] App unavailable; keeping original browser download.", e);
-      }
     }
 
     if (!accepted) {
@@ -671,6 +642,7 @@ function sendHeartbeat() {
 // Listen for explicit reload message from extension popup
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "FD_RELOAD_EXTENSION") {
+    if (!isExtensionPopup(sender)) { sendResponse({ ok: false, error: "Forbidden" }); return false; }
     sendResponse({ ok: true });
     setTimeout(() => {
       try { chrome.runtime.reload(); } catch(e) {}

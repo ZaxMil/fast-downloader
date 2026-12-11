@@ -572,6 +572,7 @@ namespace FastDownloader
                 else if (customHeaders.ContainsKey("referer") && customHeaders["referer"] != null) refHeader = customHeaders["referer"].ToString();
                 if (!string.IsNullOrEmpty(refHeader) && (refHeader.Contains("facebook.com") || refHeader.Contains("fb.watch")))
                 {
+                    if (!VideoCookieFile.SameHttpsHost(url, refHeader)) cookies = null;
                     url = refHeader;
                 }
             }
@@ -587,6 +588,7 @@ namespace FastDownloader
 
                 if (File.Exists(ytExe))
                 {
+                    VideoCookieFile probeCookieLease = null;
                     try
                     {
                         string extraArgs = "--encoding utf-8 --print \"%(title)s---FD---%(ext)s---FD---%(filesize,filesize_approx)s\" --no-playlist --skip-download --no-warnings";
@@ -594,10 +596,9 @@ namespace FastDownloader
                         {
                             extraArgs += " --extractor-args \"youtube:player_client=android,web\"";
                         }
-                        if (!string.IsNullOrEmpty(cookies))
-                        {
-                            extraArgs += " --add-header \"Cookie:" + cookies.Replace("\"", "\\\"") + "\"";
-                        }
+                        probeCookieLease = VideoCookieFile.Create(VideoCookieFile.BuildJar(url, cookies));
+                        if (probeCookieLease != null)
+                            extraArgs += " --cookies \"" + probeCookieLease.FilePath + "\"";
                         if (!string.IsNullOrEmpty(userAgent))
                         {
                             extraArgs += " --user-agent \"" + userAgent.Replace("\"", "\\\"") + "\"";
@@ -629,7 +630,12 @@ namespace FastDownloader
                             proc.ErrorDataReceived += (s, e) => { };
                             proc.BeginOutputReadLine();
                             proc.BeginErrorReadLine();
-                            proc.WaitForExit(15000);
+                            if (!proc.WaitForExit(15000))
+                            {
+                                try { proc.Kill(); proc.WaitForExit(3000); } catch { }
+                                throw new TimeoutException("Video metadata probe timed out.");
+                            }
+                            proc.WaitForExit();
 
                             if (!string.IsNullOrEmpty(lastLine))
                             {
@@ -657,7 +663,11 @@ namespace FastDownloader
                     }
                     catch (Exception ex)
                     {
-                        res.error = ex.Message;
+                        res.error = string.IsNullOrEmpty(cookies) ? ex.Message : "Authenticated video metadata probe failed.";
+                    }
+                    finally
+                    {
+                        if (probeCookieLease != null) probeCookieLease.Dispose();
                     }
                 }
 
@@ -1066,6 +1076,125 @@ namespace FastDownloader
         }
     }
 
+    // yt-dlp needs a readable cookie jar. Keep it user-private and scoped to one run.
+    internal sealed class VideoCookieFile : IDisposable
+    {
+        private readonly string folder;
+        internal string FilePath { get; private set; }
+        private VideoCookieFile(string directory) { folder = directory; FilePath = Path.Combine(directory, "cookies.txt"); }
+
+        private static string Root
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastDownloader", "VideoCookieSessions"); }
+        }
+
+        internal static bool SameHttpsHost(string first, string second)
+        {
+            Uri a, b;
+            return Uri.TryCreate(first, UriKind.Absolute, out a) && Uri.TryCreate(second, UriKind.Absolute, out b) &&
+                a.Scheme == "https" && b.Scheme == "https" &&
+                string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string BuildJar(string url, string cookies)
+        {
+            if (string.IsNullOrEmpty(cookies)) return null;
+            Uri target;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out target) || target.Scheme != "https" || string.IsNullOrEmpty(target.IdnHost))
+                throw new InvalidOperationException("Authenticated video requires an HTTPS source.");
+            var sb = new StringBuilder("# Netscape HTTP Cookie File\n");
+            int count = 0;
+            foreach (string pair in cookies.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                string name = pair.Substring(0, eq).Trim();
+                string value = pair.Substring(eq + 1).Trim();
+                if (name.Length == 0 || name.Any(c => c <= 32 || c >= 127 || c == '=') ||
+                    value.Any(c => char.IsControl(c))) continue;
+                // The browser supplies flattened cookies, not their original scope.
+                // Never broaden them to sibling or unrelated hosts.
+                sb.Append(target.IdnHost).Append("\tFALSE\t/\tTRUE\t0\t").Append(name).Append('\t').Append(value).Append('\n');
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("No valid session cookies.");
+            return sb.ToString();
+        }
+
+        internal static VideoCookieFile Create(string jar)
+        {
+            if (string.IsNullOrEmpty(jar)) return null;
+            Directory.CreateDirectory(Root);
+            if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Video cookie directory must not be a reparse point.");
+            string directory = Path.Combine(Root, "run-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
+            var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var security = new System.Security.AccessControl.DirectorySecurity();
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(identity.User,
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+                System.Security.AccessControl.PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+            identity.Dispose();
+            Directory.CreateDirectory(directory, security);
+            var lease = new VideoCookieFile(directory);
+            try
+            {
+                using (var file = new FileStream(lease.FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(file, new UTF8Encoding(false))) writer.Write(jar);
+                return lease;
+            }
+            catch { lease.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                {
+                    if (File.Exists(FilePath)) File.Delete(FilePath);
+                    Directory.Delete(folder, false);
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine("Video cookie cleanup failed: " + ex.GetType().Name); }
+        }
+
+        internal static void CleanupStale(string appDir)
+        {
+            // Old versions wrote cookie_yt_<8 hex>.txt directly into the install folder.
+            try
+            {
+                foreach (string file in Directory.GetFiles(appDir, "cookie_yt_*.txt"))
+                {
+                    if (Regex.IsMatch(Path.GetFileName(file), @"^cookie_yt_[0-9a-f]{8}\.txt$", RegexOptions.IgnoreCase) &&
+                        (File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0)
+                    {
+                        try { File.Delete(file); } catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+                    }
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+            try
+            {
+                if (!Directory.Exists(Root) || (File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0) return;
+                foreach (string directory in Directory.GetDirectories(Root, "run-*"))
+                {
+                    Match match = Regex.Match(Path.GetFileName(directory), @"^run-([0-9]+)-[0-9a-f]{32}$");
+                    int pid;
+                    if (!match.Success || !int.TryParse(match.Groups[1].Value, out pid)) continue;
+                    // Never remove a session directory owned by a live process.
+                    try { using (Process process = Process.GetProcessById(pid)) { if (!process.HasExited) continue; } }
+                    catch (ArgumentException) { }
+                    catch { continue; }
+                    new VideoCookieFile(directory).Dispose();
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+        }
+    }
+
     public class YtTaskInfo
     {
         public string Gid { get; set; }
@@ -1092,6 +1221,7 @@ namespace FastDownloader
         public string FfmpegDir { get; set; }
         public string FormatArg { get; set; }
         public string ExtraHeaders { get; set; }
+        internal string VideoCookieJar { get; set; }
         public string SaveDir { get; set; }
         public bool IsYouTube { get; set; }
     }
@@ -1333,6 +1463,7 @@ namespace FastDownloader
         {
             PendingDownloads = new Dictionary<string, PendingDownloadInfo>();
             AppDir = AppDomain.CurrentDomain.BaseDirectory;
+            VideoCookieFile.CleanupStale(AppDir);
             DownloadsFolder = ResolveDownloadsFolder(AppDir);
             AutoCaptureEnabled = true;
             AutoUpdateEngines = true;
@@ -1531,86 +1662,116 @@ namespace FastDownloader
             }
         }
 
+        private readonly object ariaLifecycleLock = new object();
+        private bool ariaSetupRunning;
+        private bool ariaStopRequested;
+
+        private void LogAriaLifecycleError(string message)
+        {
+            try { File.AppendAllText(Path.Combine(AppDir, "aria_lifecycle.log"), DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine); }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+        }
+
         public void StartAria2()
         {
-            string ariaExe = Path.Combine(AppDir, "bin", "aria2c.exe");
-            if (!File.Exists(ariaExe)) ariaExe = Path.Combine(AppDir, "aria2c.exe");
-            if (!File.Exists(ariaExe))
+            lock (ariaLifecycleLock)
             {
-                string scriptPath = Path.Combine(AppDir, "scripts", "setup-binaries.ps1");
-                if (File.Exists(scriptPath))
+                if (ariaStopRequested) return;
+                try
                 {
-                    ThreadPool.QueueUserWorkItem((state) =>
+                    if (ariaProcess != null)
                     {
-                        try
+                        if (!ariaProcess.HasExited) return;
+                        ariaProcess.Dispose();
+                        ariaProcess = null;
+                    }
+                    string ariaExe = Path.Combine(AppDir, "bin", "aria2c.exe");
+                    if (!File.Exists(ariaExe)) ariaExe = Path.Combine(AppDir, "aria2c.exe");
+                    if (!File.Exists(ariaExe))
+                    {
+                        if (ariaSetupRunning) return;
+                        string scriptPath = Path.Combine(AppDir, "scripts", "setup-binaries.ps1");
+                        if (!File.Exists(scriptPath)) { LogAriaLifecycleError("Download engine not installed."); return; }
+                        ariaSetupRunning = true;
+                        ThreadPool.QueueUserWorkItem(delegate
                         {
-                            ProcessStartInfo psi = new ProcessStartInfo
+                            bool ready = false;
+                            try
                             {
-                                FileName = "powershell.exe",
-                                Arguments = string.Format("-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"{0}\"", scriptPath),
-                                CreateNoWindow = true,
-                                UseShellExecute = false,
-                                WindowStyle = ProcessWindowStyle.Hidden
-                            };
-                            var p = Process.Start(psi);
-                            p.WaitForExit();
-                            StartAria2();
-                        }
-                        catch { }
-                    });
-                }
-                return;
-            }
+                                var setupPsi = new ProcessStartInfo
+                                {
+                                    FileName = "powershell.exe",
+                                    Arguments = "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                                    CreateNoWindow = true,
+                                    UseShellExecute = false,
+                                    WindowStyle = ProcessWindowStyle.Hidden
+                                };
+                                using (var p = Process.Start(setupPsi))
+                                {
+                                    p.WaitForExit();
+                                    ready = p.ExitCode == 0 && (File.Exists(Path.Combine(AppDir, "bin", "aria2c.exe")) || File.Exists(Path.Combine(AppDir, "aria2c.exe")));
+                                }
+                            }
+                            catch (Exception ex) { LogAriaLifecycleError("Engine setup failed: " + ex.GetType().Name); }
+                            lock (ariaLifecycleLock)
+                            {
+                                ariaSetupRunning = false;
+                                if (ready && !ariaStopRequested) StartAria2();
+                                else if (!ready) LogAriaLifecycleError("Engine setup did not produce a usable binary.");
+                            }
+                        });
+                        return;
+                    }
 
-            try
-            {
-                // Kill any stale aria2c instances holding port 6800 before starting
-                foreach (var p in Process.GetProcessesByName("aria2c"))
-                {
-                    try { p.Kill(); p.WaitForExit(600); } catch { }
+                    // Never terminate another application's processes to reclaim a port.
+                    if (System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == 6800))
+                    {
+                        LogAriaLifecycleError("RPC port 6800 is occupied; no unrelated process was terminated.");
+                        return;
+                    }
+                    string safeDir = DownloadsFolder.Replace("\\", "/");
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = ariaExe,
+                        Arguments = string.Format(
+                            "--enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --rpc-secret=\"{1}\" --disable-ipv6=true " +
+                            "--file-allocation=none --max-tries=8 --retry-wait=2 --connect-timeout=12 " +
+                            "--max-connection-per-server=8 --split=8 --min-split-size=2M " +
+                            "--max-concurrent-downloads=5 --continue=true --dir=\"{0}\" " +
+                            "--enable-dht=true --enable-peer-exchange=true --bt-enable-lpd=true --bt-max-peers=55 --seed-time=0 --bt-save-metadata=true --bt-stop-timeout=300",
+                            safeDir, ariaRpcSecret),
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    ariaProcess = Process.Start(psi);
                 }
-
-                string safeDir = DownloadsFolder.Replace("\\", "/");
-                ProcessStartInfo psi = new ProcessStartInfo
-                {
-                    FileName = ariaExe,
-                    Arguments = string.Format(
-                        "--enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --rpc-secret=\"{1}\" --disable-ipv6=true " +
-                        "--file-allocation=none --max-tries=8 --retry-wait=2 --connect-timeout=12 " +
-                        "--max-connection-per-server=8 --split=8 --min-split-size=2M " +
-                        "--max-concurrent-downloads=5 --continue=true --dir=\"{0}\" " +
-                        "--enable-dht=true --enable-peer-exchange=true --bt-enable-lpd=true --bt-max-peers=55 --seed-time=0 --bt-save-metadata=true --bt-stop-timeout=300",
-                        safeDir, ariaRpcSecret),
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                ariaProcess = Process.Start(psi);
+                catch (Exception ex) { LogAriaLifecycleError("Engine startup failed: " + ex.GetType().Name); }
             }
-            catch { }
         }
 
         public void StopAria2()
         {
-            try
+            lock (ariaLifecycleLock)
             {
-                if (ariaProcess != null && !ariaProcess.HasExited) ariaProcess.Kill();
-            }
-            catch { }
-
-            try
-            {
-                foreach (var p in Process.GetProcessesByName("aria2c"))
+                ariaStopRequested = true;
+                // Only terminate the process launched by this EngineManager instance.
+                if (ariaProcess != null)
                 {
-                    try { p.Kill(); } catch { }
+                    try
+                    {
+                        if (!ariaProcess.HasExited) { ariaProcess.Kill(); ariaProcess.WaitForExit(3000); }
+                    }
+                    catch (Exception ex) { LogAriaLifecycleError("Engine shutdown failed: " + ex.GetType().Name); }
+                    finally { ariaProcess.Dispose(); ariaProcess = null; }
                 }
             }
-            catch { }
 
             lock (ytLock)
             {
                 foreach (var t in YtTasks)
                 {
+                    t.VideoCookieJar = null;
                     KillProcessTree(t.Process);
                 }
             }
@@ -2227,6 +2388,7 @@ namespace FastDownloader
                 {
                     Interlocked.Increment(ref yt.RunGeneration);
                     yt.Status = "removed";
+                    yt.VideoCookieJar = null;
                     KillProcessTree(yt.Process);
                     YtTasks.Remove(yt);
                 }
@@ -2421,6 +2583,7 @@ namespace FastDownloader
                 string rLower = referer.ToLowerInvariant();
                 if (rLower.Contains("/videos/") || rLower.Contains("/reel/") || rLower.Contains("/watch") || rLower.Contains("watch?v=") || rLower.Contains("story_fbid=") || rLower.Contains("/posts/"))
                 {
+                    if (!VideoCookieFile.SameHttpsHost(url, referer)) cookies = null;
                     url = referer;
                 }
             }
@@ -2443,33 +2606,12 @@ namespace FastDownloader
             // Allow yt-dlp to use its supported default clients first. Forcing
             // four clients creates extra requests and delays stream selection.
 
-            if (!string.IsNullOrEmpty(cookies))
+            string videoCookieJar;
+            try { videoCookieJar = VideoCookieFile.BuildJar(url, cookies); }
+            catch (Exception ex)
             {
-                try
-                {
-                    string cookieFile = Path.Combine(AppDir, "cookie_" + gid + ".txt");
-                    StringBuilder sb = new StringBuilder();
-                    sb.AppendLine("# Netscape HTTP Cookie File");
-                    string domain = isYouTube ? ".youtube.com" : (url.Contains("facebook") || url.Contains("fbcdn") ? ".facebook.com" : "");
-                    if (string.IsNullOrEmpty(domain))
-                    {
-                        try { Uri u = new Uri(url); domain = "." + u.Host.TrimStart('.'); } catch { domain = ""; }
-                    }
-                    string[] cookiePairs = cookies.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (var pair in cookiePairs)
-                    {
-                        int eq = pair.IndexOf('=');
-                        if (eq > 0)
-                        {
-                            string k = pair.Substring(0, eq).Trim();
-                            string v = pair.Substring(eq + 1).Trim();
-                            sb.AppendLine(string.Format("{0}\tTRUE\t/\tTRUE\t2147483647\t{1}\t{2}", domain, k, v));
-                        }
-                    }
-                    File.WriteAllText(cookieFile, sb.ToString(), new UTF8Encoding(false));
-                    extraHeaders += " --cookies \"" + cookieFile + "\"";
-                }
-                catch { }
+                Debug.WriteLine("Invalid video cookie scope: " + ex.GetType().Name);
+                return null;
             }
             if (!string.IsNullOrEmpty(referer)) extraHeaders += " --referer \"" + referer.Replace("\"", "\\\"") + "\"";
             if (!string.IsNullOrEmpty(userAgent)) extraHeaders += " --user-agent \"" + userAgent.Replace("\"", "\\\"") + "\"";
@@ -2512,6 +2654,7 @@ namespace FastDownloader
                 FfmpegDir = ffmpegDir,
                 FormatArg = formatArg,
                 ExtraHeaders = extraHeaders,
+                VideoCookieJar = videoCookieJar,
                 SaveDir = targetSaveDir,
                 IsYouTube = isYouTube
             };
@@ -2797,8 +2940,12 @@ namespace FastDownloader
         {
             int generation = Interlocked.Increment(ref taskInfo.RunGeneration);
             StringBuilder errLog = new StringBuilder();
+            string runCookieJar = taskInfo.VideoCookieJar;
+            VideoCookieFile cookieLease = null;
             try
             {
+                cookieLease = VideoCookieFile.Create(runCookieJar);
+                string runHeaders = extraHeaders + (cookieLease == null ? "" : " --cookies \"" + cookieLease.FilePath + "\"");
                 string outputTemplate = "%(title).60s [%(id)s].%(ext)s";
                 if (!string.IsNullOrEmpty(taskInfo.Name) && !taskInfo.Name.StartsWith("Online Video:"))
                 {
@@ -2827,7 +2974,7 @@ namespace FastDownloader
                     // yt-dlp's native HTTP downloader is more reliable for Facebook's signed media links.
                     // Nested aria2 handoff could stall at zero until manually restarted.
                     Arguments = string.Format("--encoding utf-8 --continue --newline --retries 3 --fragment-retries 3 --socket-timeout 12 --concurrent-fragments 4 {0}{1}{2} -o \"{3}\" --windows-filenames --downloader dash:native --downloader m3u8:native --downloader http:native --downloader https:native -P \"{4}\" -- \"{5}\"",
-                        ffmpegArgument, formatArg, extraHeaders, safeOutputTemplate, safeSaveDir, safeUrl),
+                        ffmpegArgument, formatArg, runHeaders, safeOutputTemplate, safeSaveDir, safeUrl),
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -2931,6 +3078,8 @@ namespace FastDownloader
                     }
 
                     p.WaitForExit();
+                    // The extractor has finished; remove its cookie file before any retry.
+                    if (cookieLease != null) { cookieLease.Dispose(); cookieLease = null; }
                     // A newer resume/retry owns this task; old exits must not mark it failed.
                     if (generation != Interlocked.CompareExchange(ref taskInfo.RunGeneration, 0, 0))
                         return;
@@ -2939,7 +3088,7 @@ namespace FastDownloader
                     lock (errLog) allErrors = errLog.ToString();
                     if (!string.IsNullOrEmpty(allErrors))
                     {
-                        try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), SanitizeVideoDiagnostic(allErrors)); } catch { }
+                        try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), string.IsNullOrEmpty(runCookieJar) ? SanitizeVideoDiagnostic(allErrors) : "Authenticated video diagnostic omitted to protect session data."); } catch { }
                     }
 
                     if (taskInfo.Status == "paused" || taskInfo.Status == "removed")
@@ -3000,14 +3149,9 @@ namespace FastDownloader
 
                     taskInfo.DownloadSpeed = 0;
                     taskInfo.Eta = 0;
-                    // Keep the temporary cookie file available for a user-initiated
-                    // retry after failure. Clean up after successful completion.
                     if (p.ExitCode == 0)
                     {
-                        try { string cFile = Path.Combine(AppDir, "cookie_" + taskInfo.Gid + ".txt"); if (File.Exists(cFile)) File.Delete(cFile); } catch { }
-                    }
-                    if (p.ExitCode == 0)
-                    {
+                        taskInfo.VideoCookieJar = null;
                         taskInfo.StatusMessage = "Completed";
                         taskInfo.FinishedAtUtc = DateTime.UtcNow;
                         taskInfo.Progress = 100;
@@ -3048,19 +3192,23 @@ namespace FastDownloader
             }
             catch (Exception ex)
             {
-                try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), SanitizeVideoDiagnostic(ex.ToString() + "\n" + errLog.ToString())); } catch { }
+                try { File.WriteAllText(Path.Combine(AppDir, "ytdlp_last_error.log"), string.IsNullOrEmpty(runCookieJar) ? SanitizeVideoDiagnostic(ex.ToString() + "\n" + errLog.ToString()) : "Authenticated video diagnostic omitted to protect session data."); } catch { }
                 if (generation == Interlocked.CompareExchange(ref taskInfo.RunGeneration, 0, 0))
                 {
                     taskInfo.Status = "error";
                     taskInfo.StatusMessage = "Video downloader could not start. Check log.";
                 }
             }
+            finally
+            {
+                if (cookieLease != null) cookieLease.Dispose();
+            }
         }
     }
 
     public class UpdateManager
     {
-        public const string CurrentAppVersion = "0.1.31";
+        public const string CurrentAppVersion = "0.1.32";
         public const string GitHubRepoOwner = "ZaxMil";
         public const string GitHubRepoName = "fast-downloader";
 
@@ -3507,7 +3655,7 @@ namespace FastDownloader
 
             try
             {
-                string apiUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases?per_page=5";
+                string apiUrl = "https://api.github.com/repos/" + GitHubRepoOwner + "/" + GitHubRepoName + "/releases?per_page=30";
                 using (WebClient wc = new WebClient())
                 {
                     wc.Headers["User-Agent"] = "FastDownloader-App/" + CurrentAppVersion;
@@ -3517,11 +3665,7 @@ namespace FastDownloader
                     try
                     {
                         object parsed = JsonHelper.DeserializeObject(json);
-                        ArrayList aList = parsed as ArrayList;
-                        object[] aArr = parsed as object[];
-                        if (aList != null && aList.Count > 0) dict = aList[0] as Dictionary<string, object>;
-                        else if (aArr != null && aArr.Length > 0) dict = aArr[0] as Dictionary<string, object>;
-                        else dict = parsed as Dictionary<string, object>;
+                        dict = SelectWindowsRelease(parsed);
                     }
                     catch { }
 
@@ -3534,7 +3678,7 @@ namespace FastDownloader
 
                         if (dict.ContainsKey("assets"))
                         {
-                            var assets = dict["assets"] as ArrayList;
+                            var assets = dict["assets"] as System.Collections.IEnumerable;
                             if (assets != null)
                             {
                                 foreach (var aObj in assets)
@@ -3583,6 +3727,38 @@ namespace FastDownloader
             }
 
             return result;
+        }
+
+        private static Dictionary<string, object> SelectWindowsRelease(object parsed)
+        {
+            var entries = parsed as System.Collections.IEnumerable;
+            if (entries == null) return null;
+            Dictionary<string, object> best = null;
+            Version bestVersion = new Version(0, 0, 0);
+            foreach (object item in entries)
+            {
+                var release = item as Dictionary<string, object>;
+                if (release == null || !release.ContainsKey("tag_name") ||
+                    !release.ContainsKey("assets") ||
+                    (release.ContainsKey("draft") && Convert.ToBoolean(release["draft"])) ||
+                    (release.ContainsKey("prerelease") && Convert.ToBoolean(release["prerelease"]))) continue;
+                string tag = Convert.ToString(release["tag_name"]);
+                if (!Regex.IsMatch(tag, @"^v[0-9]+\.[0-9]+\.[0-9]+$")) continue;
+                Version version;
+                if (!Version.TryParse(tag.Substring(1), out version) || version <= bestVersion) continue;
+                var assets = release["assets"] as System.Collections.IEnumerable;
+                if (assets == null) continue;
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object asset in assets)
+                {
+                    var info = asset as Dictionary<string, object>;
+                    if (info != null && info.ContainsKey("name")) names.Add(Convert.ToString(info["name"]));
+                }
+                if (!names.Contains("FastDownloader.exe") || !names.Contains("fast-downloader-extension.zip") || !names.Contains("fast-downloader-ui.zip")) continue;
+                best = release;
+                bestVersion = version;
+            }
+            return best;
         }
 
         private static Version ParseVersionSafe(string ver)
@@ -4346,11 +4522,98 @@ namespace FastDownloader
         }
     }
 
+    // A user-scoped local pipe avoids sending browser credentials to arbitrary
+    // listeners on the TCP dashboard port. Other users are denied by its ACL.
+    internal static class NativeHandoffPipe
+    {
+        internal const int MaxMessageBytes = 8 * 1024 * 1024;
+        internal static string Name
+        {
+            get { using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) return "FluxGet.Handoff.v1." + identity.User.Value; }
+        }
+
+        internal static System.IO.Pipes.NamedPipeServerStream CreateServer()
+        {
+            var security = new System.IO.Pipes.PipeSecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.NetworkSid, null),
+                    System.IO.Pipes.PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Deny));
+                security.AddAccessRule(new System.IO.Pipes.PipeAccessRule(identity.User,
+                    System.IO.Pipes.PipeAccessRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+            }
+            return new System.IO.Pipes.NamedPipeServerStream(Name, System.IO.Pipes.PipeDirection.InOut, 1,
+                System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous, 4096, 4096, security);
+        }
+
+        private static void ReadExact(Stream stream, byte[] bytes, Stopwatch timer, int timeout)
+        {
+            int offset = 0;
+            while (offset < bytes.Length)
+            {
+                int remaining = timeout - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) throw new TimeoutException("Native handoff read timed out.");
+                var op = stream.BeginRead(bytes, offset, bytes.Length - offset, null, null);
+                using (var wait = op.AsyncWaitHandle)
+                {
+                    if (!wait.WaitOne(remaining)) { stream.Dispose(); throw new TimeoutException("Native handoff read timed out."); }
+                    int count = stream.EndRead(op);
+                    if (count <= 0) throw new IOException("Incomplete native handoff message.");
+                    offset += count;
+                }
+            }
+        }
+
+        internal static string ReadMessage(Stream stream, int timeout)
+        {
+            var timer = Stopwatch.StartNew();
+            byte[] header = new byte[4];
+            ReadExact(stream, header, timer, timeout);
+            int length = BitConverter.ToInt32(header, 0);
+            if (length <= 0 || length > MaxMessageBytes) throw new IOException("Invalid native handoff message length.");
+            byte[] body = new byte[length];
+            ReadExact(stream, body, timer, timeout);
+            return new UTF8Encoding(false, true).GetString(body);
+        }
+
+        internal static void WriteMessage(Stream stream, string message, int timeout)
+        {
+            byte[] bytes = new UTF8Encoding(false, true).GetBytes(message);
+            if (bytes.Length <= 0 || bytes.Length > MaxMessageBytes) throw new IOException("Invalid native handoff message length.");
+            byte[] frame = new byte[bytes.Length + 4];
+            Buffer.BlockCopy(BitConverter.GetBytes(bytes.Length), 0, frame, 0, 4);
+            Buffer.BlockCopy(bytes, 0, frame, 4, bytes.Length);
+            var op = stream.BeginWrite(frame, 0, frame.Length, null, null);
+            using (var wait = op.AsyncWaitHandle)
+            {
+                if (!wait.WaitOne(timeout)) { stream.Dispose(); throw new TimeoutException("Native handoff write timed out."); }
+                stream.EndWrite(op);
+            }
+        }
+
+        internal static string Send(string message)
+        {
+            using (var client = new System.IO.Pipes.NamedPipeClientStream(".", Name,
+                System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous,
+                System.Security.Principal.TokenImpersonationLevel.Identification))
+            {
+                client.Connect(6000);
+                WriteMessage(client, message, 10000);
+                return ReadMessage(client, 25000);
+            }
+        }
+    }
+
     public class HttpBridgeServer
     {
         private TcpListener listener;
         private Thread serverThread;
-        private bool isRunning;
+        private volatile bool isRunning;
+        private readonly object handoffLock = new object();
+        private System.IO.Pipes.NamedPipeServerStream handoffPipe;
+        private Thread handoffThread;
         private EngineManager engine;
         private Action<string> onNotification;
         private UpdateManager updateManager;
@@ -4377,6 +4640,8 @@ namespace FastDownloader
                 serverThread = new Thread(ListenLoop);
                 serverThread.IsBackground = true;
                 serverThread.Start();
+                handoffThread = new Thread(HandoffLoop) { IsBackground = true };
+                handoffThread.Start();
             }
             catch (Exception ex)
             {
@@ -4388,6 +4653,36 @@ namespace FastDownloader
         {
             isRunning = false;
             try { listener.Stop(); } catch { }
+            lock (handoffLock) { if (handoffPipe != null) { handoffPipe.Dispose(); handoffPipe = null; } }
+        }
+
+        private void HandoffLoop()
+        {
+            while (isRunning)
+            {
+                try
+                {
+                    using (var pipe = NativeHandoffPipe.CreateServer())
+                    {
+                        lock (handoffLock)
+                        {
+                            if (!isRunning) return;
+                            handoffPipe = pipe;
+                        }
+                        pipe.WaitForConnection();
+                        string request = NativeHandoffPipe.ReadMessage(pipe, 10000);
+                        string response;
+                        try { response = HandleNativeIntercept(request); }
+                        catch { response = "{\"ok\":false,\"error\":\"Native download handoff failed\"}"; }
+                        NativeHandoffPipe.WriteMessage(pipe, response, 10000);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (isRunning) { Debug.WriteLine("Native handoff failed: " + ex.GetType().Name); Thread.Sleep(200); }
+                }
+                finally { lock (handoffLock) { handoffPipe = null; } }
+            }
         }
 
         private void ListenLoop()
@@ -4406,16 +4701,56 @@ namespace FastDownloader
             }
         }
 
+        private const int MaxBridgeHeaderBytes = 32768;
+        private const int MaxBridgeBodyBytes = 8 * 1024 * 1024;
+
+        private static string ReadBridgeLine(Stream input, ref int remaining)
+        {
+            var line = new StringBuilder();
+            while (remaining > 0)
+            {
+                int value = input.ReadByte();
+                if (value < 0) throw new IOException("Incomplete HTTP header.");
+                remaining--;
+                if (value == 13)
+                {
+                    if (remaining <= 0 || input.ReadByte() != 10) throw new IOException("Invalid HTTP line ending.");
+                    remaining--;
+                    return line.ToString();
+                }
+                if (value < 32 && value != 9 || value > 126) throw new IOException("Invalid HTTP header character.");
+                line.Append((char)value);
+            }
+            throw new IOException("HTTP headers too large.");
+        }
+
+        private static string ReadBridgeBody(Stream input, int length)
+        {
+            if (length < 0 || length > MaxBridgeBodyBytes) throw new IOException("Invalid HTTP body size.");
+            byte[] bytes = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int n = input.Read(bytes, read, length - read);
+                if (n <= 0) throw new IOException("Incomplete HTTP body.");
+                read += n;
+            }
+            return new UTF8Encoding(false, true).GetString(bytes);
+        }
+
         private void ProcessClient(object obj)
         {
             TcpClient client = (TcpClient)obj;
             try
             {
+                client.ReceiveTimeout = 10000;
+                client.SendTimeout = 10000;
                 using (NetworkStream stream = client.GetStream())
-                using (StreamReader reader = new StreamReader(stream, new UTF8Encoding(false)))
+                using (BufferedStream input = new BufferedStream(stream, 8192))
                 using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
                 {
-                    string firstLine = reader.ReadLine();
+                    int headerBudget = MaxBridgeHeaderBytes;
+                    string firstLine = ReadBridgeLine(input, ref headerBudget);
                     if (string.IsNullOrEmpty(firstLine)) return;
 
                     string[] parts = firstLine.Split(' ');
@@ -4429,28 +4764,59 @@ namespace FastDownloader
                     string requestHost = "";
                     string secFetchSite = "";
                     string headerLine;
-                    while (!string.IsNullOrEmpty(headerLine = reader.ReadLine()))
+                    bool hasContentLength = false;
+                    bool hasTransferEncoding = false;
+                    bool hasHost = false;
+                    bool hasOrigin = false;
+                    bool hasFetchSite = false;
+                    while (!string.IsNullOrEmpty(headerLine = ReadBridgeLine(input, ref headerBudget)))
                     {
                         if (headerLine.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                         {
-                            int.TryParse(headerLine.Substring(15).Trim(), out contentLength);
+                            if (hasContentLength || !int.TryParse(headerLine.Substring(15).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out contentLength) || contentLength < 0)
+                            {
+                                SendHeaders(writer, 400, "Bad Request", "text/plain", 0);
+                                return;
+                            }
+                            hasContentLength = true;
+                        }
+                        else if (headerLine.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasTransferEncoding = true;
                         }
                         else if (headerLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasOrigin) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasOrigin = true;
                             requestOrigin = headerLine.Substring(7).Trim();
                         }
                         else if (headerLine.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasHost) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasHost = true;
                             requestHost = headerLine.Substring(5).Trim();
                         }
                         else if (headerLine.StartsWith("Sec-Fetch-Site:", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (hasFetchSite) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                            hasFetchSite = true;
                             secFetchSite = headerLine.Substring(15).Trim();
                         }
                     }
 
+                    if (hasTransferEncoding)
+                    {
+                        SendHeaders(writer, 400, "Bad Request", "text/plain", 0);
+                        return;
+                    }
+                    if (contentLength > MaxBridgeBodyBytes)
+                    {
+                        SendHeaders(writer, 413, "Payload Too Large", "text/plain", 0);
+                        return;
+                    }
+
                     // DNS rebinding protection: Host header must be loopback
-                    bool isHostValid = string.IsNullOrEmpty(requestHost) ||
+                    bool isHostValid =
                                        requestHost.Equals("127.0.0.1:6801", StringComparison.OrdinalIgnoreCase) ||
                                        requestHost.Equals("localhost:6801", StringComparison.OrdinalIgnoreCase) ||
                                        requestHost.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
@@ -4470,7 +4836,7 @@ namespace FastDownloader
                     currentAllowedOrigin = allowedOrigin;
 
                     // Defense-in-depth: reject any cross-site request unless from a trusted origin (e.g. extension)
-                    if (secFetchSite.Equals("cross-site", StringComparison.OrdinalIgnoreCase) && !isTrustedOrigin)
+                    if (secFetchSite.Equals("cross-site", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(requestOrigin) || !isTrustedOrigin))
                     {
                         byte[] errBytes = Encoding.UTF8.GetBytes("{\"error\":\"Cross-site requests forbidden\"}");
                         SendHeaders(writer, 403, "Forbidden", "application/json", errBytes.Length, null);
@@ -4501,20 +4867,11 @@ namespace FastDownloader
                         return;
                     }
 
-                    // READ POST BODY
-                    string requestBody = "";
-                    if (contentLength > 0)
-                    {
-                        char[] buf = new char[contentLength];
-                        int read = 0;
-                        while (read < contentLength)
-                        {
-                            int r = reader.Read(buf, read, contentLength - read);
-                            if (r <= 0) break;
-                            read += r;
-                        }
-                        requestBody = new string(buf, 0, read);
-                    }
+                    // Content-Length counts UTF-8 bytes, not UTF-16 characters.
+                    string requestBody;
+                    try { requestBody = ReadBridgeBody(input, contentLength); }
+                    catch (DecoderFallbackException) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
+                    catch (IOException) { SendHeaders(writer, 400, "Bad Request", "text/plain", 0); return; }
 
                     // Dashboard theme is stored in browser localStorage but native
                     // WinForms dialogs are separate processes. Mirror it to a small
@@ -4797,7 +5154,7 @@ namespace FastDownloader
                         var result = new Dictionary<string, object>
                         {
                             { "tasks", unifiedList },
-                            { "pending", engine.GetPendingDownloads() }
+                            { "pending", GetPublicPendingDownloads() }
                         };
                         string json = JsonHelper.Serialize(result);
                         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -5476,101 +5833,17 @@ namespace FastDownloader
                     }
 
                     // 15. INTERCEPT DOWNLOAD API (Pre-flight Confirmation)
-                    if (urlPath == "/api/intercept" && method == "POST")
+                    if (urlPath == "/api/intercept")
                     {
-                        var data = JsonHelper.ParseDict(requestBody);
-                        string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-                        var pendingRef = engine.GetPendingRefresh();
-                        if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
-                        {
-                            string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-                            string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-                            string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-                            bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
-                            engine.ClearPendingRefresh();
-                            if (refSuccess)
-                            {
-                                if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
-                                var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
-                                string refJson = JsonHelper.Serialize(refResult);
-                                byte[] refBytes = Encoding.UTF8.GetBytes(refJson);
-                                SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", refBytes.Length);
-                                writer.Write(refJson);
-                                writer.Flush();
-                                return;
-                            }
-                        }
-                        string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-                        string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
-                        string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
-                        string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
-                        string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
-                        string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-                        string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-                        string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-                        Dictionary<string, object> headers = null;
-                        if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
-                        {
-                            headers = (Dictionary<string, object>)data["headers"];
-                        }
-
-                        // Only automatic browser interceptions are deduplicated.
-                        // Explicit user-initiated requests may always download again.
-                        // Older extension versions did not send autoIntercept.
-                        // Only explicit/manual invocations are exempt from deduplication.
-                        bool userInitiated = data != null && (
-                            (data.ContainsKey("userInitiated") &&
-                             Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
-                            (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
-                        bool automatic = !userInitiated;
-                        if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
-                        {
-                            var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
-                            string ignoredJson = JsonHelper.Serialize(ignored);
-                            byte[] ignoredBytes = Encoding.UTF8.GetBytes(ignoredJson);
-                            SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", ignoredBytes.Length);
-                            writer.Write(ignoredJson);
-                            writer.Flush();
-                            return;
-                        }
-
-                        var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
-
-                        // Prompt Native IDM-Style Download Confirmation Dialog
-                        if (DownloaderAppContext.Instance != null)
-                        {
-                            DownloaderAppContext.Instance.PromptDownload(pending);
-                        }
-                        else
-                        {
-                            ThreadPool.QueueUserWorkItem(delegate
-                            {
-                                try
-                                {
-                                    DownloaderAppContext.LaunchDashboard(engine.AppDir);
-                                }
-                                catch { }
-                            });
-                        }
-
-                        if (onNotification != null)
-                        {
-                            onNotification("Download intercepted: " + pending.filename);
-                        }
-
-                        var respObj = new { ok = true, pending = pending };
-                        string json = JsonHelper.Serialize(respObj);
-                        byte[] bytes = Encoding.UTF8.GetBytes(json);
-                        SendHeaders(writer, 200, "OK", "application/json; charset=utf-8", bytes.Length);
-                        writer.Write(json);
-                        writer.Flush();
+                        // Native handoff is available only over the current-user pipe.
+                        SendHeaders(writer, 403, "Forbidden", "text/plain", 0);
                         return;
                     }
 
                     // 16. GET PENDING INTERCEPTIONS API
                     if (urlPath == "/api/intercept/pending" && method == "GET")
                     {
-                        var list = engine.GetPendingDownloads();
+                        var list = GetPublicPendingDownloads();
                         var respObj = new { ok = true, pending = list };
                         string json = JsonHelper.Serialize(respObj);
                         byte[] bytes = Encoding.UTF8.GetBytes(json);
@@ -5915,6 +6188,93 @@ namespace FastDownloader
             }
         }
 
+        private object GetPublicPendingDownloads()
+        {
+            // The dashboard needs display metadata, not the browser's cookies or headers.
+            return engine.GetPendingDownloads().Select(p => new
+            {
+                p.pendingId, p.automaticIntercept, p.url, p.title, p.filename,
+                p.size, p.sizeFormatted, p.type, p.category, p.resumable,
+                p.quality, p.thumbnail, p.createdAt
+            }).ToArray();
+        }
+
+        private string HandleNativeIntercept(string requestBody)
+        {
+            var data = JsonHelper.ParseDict(requestBody);
+            string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+            var pendingRef = engine.GetPendingRefresh();
+            if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
+            {
+                string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+                string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+                string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+                bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
+                engine.ClearPendingRefresh();
+                if (refSuccess)
+                {
+                    if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
+                    var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
+                    return JsonHelper.Serialize(refResult);
+                }
+            }
+            string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+            string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
+            string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
+            string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
+            string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
+            string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+            string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+            string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+            Dictionary<string, object> headers = null;
+            if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
+            {
+                headers = (Dictionary<string, object>)data["headers"];
+            }
+
+            // Only automatic browser interceptions are deduplicated.
+            // Explicit user-initiated requests may always download again.
+            // Older extension versions did not send autoIntercept.
+            // Only explicit/manual invocations are exempt from deduplication.
+            bool userInitiated = data != null && (
+                (data.ContainsKey("userInitiated") &&
+                 Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
+                (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
+            bool automatic = !userInitiated;
+            if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
+            {
+                var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
+                return JsonHelper.Serialize(ignored);
+            }
+
+            var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
+
+            // Prompt Native IDM-Style Download Confirmation Dialog
+            if (DownloaderAppContext.Instance != null)
+            {
+                DownloaderAppContext.Instance.PromptDownload(pending);
+            }
+            else
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        DownloaderAppContext.LaunchDashboard(engine.AppDir);
+                    }
+                    catch { }
+                });
+            }
+
+            if (onNotification != null)
+            {
+                onNotification("Download intercepted: " + pending.filename);
+            }
+
+            var respObj = new { ok = true, pendingId = pending.pendingId, pending = new { pendingId = pending.pendingId, filename = pending.filename } };
+            return JsonHelper.Serialize(respObj);
+        }
+
         private static string SafeGetString(Dictionary<string, object> dict, string key, string fallback = "")
         {
             if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return fallback;
@@ -5923,22 +6283,13 @@ namespace FastDownloader
 
         private static bool IsTrustedOrigin(string origin)
         {
+            // Missing Origin remains supported for native clients and existing updater.
+            // This is browser-origin filtering, not authentication of local processes.
             if (string.IsNullOrEmpty(origin)) return true;
             origin = origin.Trim();
-            if (origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) return true;
-            Uri uri;
-            if (Uri.TryCreate(origin, UriKind.Absolute, out uri))
-            {
-                if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-                {
-                    string host = uri.Host.ToLowerInvariant();
-                    if (host == "127.0.0.1" || host == "localhost")
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return origin.Equals("chrome-extension://" + BrowserInstaller.ExtensionId, StringComparison.OrdinalIgnoreCase)
+                || origin.Equals("http://127.0.0.1:6801", StringComparison.OrdinalIgnoreCase)
+                || origin.Equals("http://localhost:6801", StringComparison.OrdinalIgnoreCase);
         }
 
         private void SendHeaders(StreamWriter writer, int code, string status, string contentType, int length, string allowedOrigin = null)
@@ -8518,58 +8869,11 @@ namespace FastDownloader
                     return JsonHelper.Serialize(probeRes);
                 }
 
-                if (action == "intercept")
+                if (action == "intercept" || action == "download")
                 {
                     EnsureAppRunning(appDir);
-                    try
-                    {
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6801/api/intercept");
-                        req.Method = "POST";
-                        req.ContentType = "application/json";
-                        req.Timeout = 10000;
-                        byte[] postData = Encoding.UTF8.GetBytes(json);
-                        req.ContentLength = postData.Length;
-                        using (Stream reqStream = req.GetRequestStream())
-                        {
-                            reqStream.Write(postData, 0, postData.Length);
-                        }
-                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        {
-                            return sr.ReadToEnd();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        return "{\"ok\":false,\"error\":\"" + ex.Message.Replace("\"", "\\\"") + "\"}";
-                    }
-                }
-
-                if (action == "download")
-                {
-                    EnsureAppRunning(appDir);
-                    try
-                    {
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6801/api/intercept");
-                        req.Method = "POST";
-                        req.ContentType = "application/json";
-                        req.Timeout = 5000;
-                        byte[] postData = Encoding.UTF8.GetBytes(json);
-                        req.ContentLength = postData.Length;
-                        using (Stream reqStream = req.GetRequestStream())
-                        {
-                            reqStream.Write(postData, 0, postData.Length);
-                        }
-                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        {
-                            return sr.ReadToEnd();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        return "{\"ok\":false,\"error\":\"" + ex.Message.Replace("\"", "\\\"") + "\"}";
-                    }
+                    try { return NativeHandoffPipe.Send(json); }
+                    catch { return "{\"ok\":false,\"error\":\"Authenticated local handoff unavailable; keep browser download\"}"; }
                 }
 
                 return "{\"ok\":true}";

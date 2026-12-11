@@ -146,3 +146,55 @@ finally {
 # leak into the live restart rehearsal above.
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'updater_edge_cases.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Updater listener race/rollback regression suite failed.' }
+
+# Compatibility gate: the actual v0.1.31 embedded updater must stage the new
+# Windows assets in place, without changing existing settings or downloads.
+$legacyRoot = Join-Path $env:RUNNER_TEMP ('FluxGet-Legacy-Upgrade-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $legacyRoot -Force | Out-Null
+try {
+    $legacyRelease = Invoke-RestMethod -Uri 'https://api.github.com/repos/ZaxMil/fast-downloader/releases/tags/v0.1.31' -Headers @{ 'User-Agent' = 'FluxGet-Compatibility-CI'; 'Accept' = 'application/vnd.github+json' }
+    $legacyAsset = @($legacyRelease.assets | Where-Object { $_.name -eq 'FastDownloader.exe' })
+    if ($legacyAsset.Count -ne 1 -or $legacyAsset[0].digest -notmatch '^sha256:[a-fA-F0-9]{64}$') { throw 'Missing verified legacy Windows executable' }
+    $legacyExe = Join-Path $legacyRoot 'legacy-source.exe'
+    Invoke-WebRequest -Uri 'https://github.com/ZaxMil/fast-downloader/releases/download/v0.1.31/FastDownloader.exe' -OutFile $legacyExe
+    if ((Get-FileHash $legacyExe -Algorithm SHA256).Hash -ine $legacyAsset[0].digest.Substring(7)) { throw 'Legacy executable digest mismatch' }
+    $extractScript = Join-Path $legacyRoot 'extract-helper.ps1'
+    @'
+param([string]$SourceExe, [string]$Destination)
+$ErrorActionPreference = 'Stop'
+$assembly = [Reflection.Assembly]::LoadFile($SourceExe)
+$resource = $assembly.GetManifestResourceStream('FastDownloader.updater.ps1')
+if (-not $resource) { throw 'Legacy updater resource missing' }
+try {
+    $file = [IO.File]::Create($Destination)
+    try { $resource.CopyTo($file) } finally { $file.Dispose() }
+} finally { $resource.Dispose() }
+'@ | Set-Content -Path $extractScript -Encoding UTF8
+    $legacyHelper = Join-Path $legacyRoot 'apply-legacy.ps1'
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $extractScript -SourceExe $legacyExe -Destination $legacyHelper
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $legacyHelper)) { throw 'Could not extract legacy updater' }
+    $installed = Join-Path $legacyRoot 'installed'
+    New-Item -ItemType Directory -Path $installed -Force | Out-Null
+    $installedExe = Join-Path $installed 'FastDownloader.exe'
+    Copy-Item $legacyExe $installedExe
+    $settings = Join-Path $installed 'settings.json'
+    $downloads = Join-Path $installed 'downloads'
+    New-Item -ItemType Directory -Path $downloads -Force | Out-Null
+    $sentinel = Join-Path $downloads 'existing-download.bin'
+    '{"autoCapture":false}' | Set-Content -Path $settings
+    'existing-user-download' | Set-Content -Path $sentinel
+    $settingsHash = (Get-FileHash $settings).Hash
+    $downloadHash = (Get-FileHash $sentinel).Hash
+    $legacyStatus = Join-Path $legacyRoot 'status.json'
+    $candidateExe = (Resolve-Path 'FastDownloader.exe').Path
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $legacyHelper -TargetPid 999999 -TargetExe $installedExe -NewExe $candidateExe -ExtensionZip $extensionZip -UiZip $uiZip -ExpectedVersion $version -StatusFile $legacyStatus -SkipRestart
+    if ($LASTEXITCODE -ne 0) { throw 'v0.1.31 embedded updater rejected candidate' }
+    $record = Get-Content $legacyStatus -Raw | ConvertFrom-Json
+    if ($record.status -ne 'success') { throw 'Legacy update did not report success' }
+    if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash $candidateExe).Hash) { throw 'Legacy update installed the wrong binary' }
+    if ((Get-FileHash $settings).Hash -ne $settingsHash -or (Get-FileHash $sentinel).Hash -ne $downloadHash) { throw 'Legacy update changed user data' }
+    if ((Get-Content (Join-Path $installed 'extension/manifest.json') -Raw | ConvertFrom-Json).version -ne $version) { throw 'Legacy update extension version mismatch' }
+    Write-Host "PASS: v0.1.31 embedded updater staged $version and preserved existing settings/downloads."
+} finally {
+    Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
