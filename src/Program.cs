@@ -6162,79 +6162,78 @@ namespace FastDownloader
 
         private string HandleNativeIntercept(string requestBody)
         {
-    {
-        var data = JsonHelper.ParseDict(requestBody);
-        string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-        var pendingRef = engine.GetPendingRefresh();
-        if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
-        {
-            string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-            string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-            string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-            bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
-            engine.ClearPendingRefresh();
-            if (refSuccess)
+            var data = JsonHelper.ParseDict(requestBody);
+            string checkUrl = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+            var pendingRef = engine.GetPendingRefresh();
+            if (pendingRef != null && !string.IsNullOrEmpty(checkUrl))
             {
-                if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
-                var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
-                return JsonHelper.Serialize(refResult);
-            }
-        }
-        string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
-        string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
-        string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
-        string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
-        string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
-        string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
-        string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
-        string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
-        Dictionary<string, object> headers = null;
-        if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
-        {
-            headers = (Dictionary<string, object>)data["headers"];
-        }
-
-        // Only automatic browser interceptions are deduplicated.
-        // Explicit user-initiated requests may always download again.
-        // Older extension versions did not send autoIntercept.
-        // Only explicit/manual invocations are exempt from deduplication.
-        bool userInitiated = data != null && (
-            (data.ContainsKey("userInitiated") &&
-             Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
-            (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
-        bool automatic = !userInitiated;
-        if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
-        {
-            var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
-            return JsonHelper.Serialize(ignored);
-        }
-
-        var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
-
-        // Prompt Native IDM-Style Download Confirmation Dialog
-        if (DownloaderAppContext.Instance != null)
-        {
-            DownloaderAppContext.Instance.PromptDownload(pending);
-        }
-        else
-        {
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
+                string iCookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+                string iUserAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+                string iReferer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+                bool refSuccess = engine.ChangeAriaUri(pendingRef.Gid, pendingRef.OldUrl, checkUrl, iCookies, iUserAgent, iReferer);
+                engine.ClearPendingRefresh();
+                if (refSuccess)
                 {
-                    DownloaderAppContext.LaunchDashboard(engine.AppDir);
+                    if (onNotification != null) onNotification("Download address refreshed: " + pendingRef.Filename);
+                    var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
+                    return JsonHelper.Serialize(refResult);
                 }
-                catch { }
-            });
-        }
+            }
+            string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
+            string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
+            string filename = data != null && data.ContainsKey("filename") ? data["filename"].ToString() : "";
+            string category = data != null && data.ContainsKey("category") ? data["category"].ToString() : (data != null && data.ContainsKey("subfolder") ? data["subfolder"].ToString() : "");
+            string quality = data != null && data.ContainsKey("quality") ? data["quality"].ToString() : "best";
+            string cookies = data != null && data.ContainsKey("cookies") ? data["cookies"].ToString() : "";
+            string userAgent = data != null && data.ContainsKey("userAgent") ? data["userAgent"].ToString() : "";
+            string referer = data != null && data.ContainsKey("referer") ? data["referer"].ToString() : "";
+            Dictionary<string, object> headers = null;
+            if (data != null && data.ContainsKey("headers") && data["headers"] is Dictionary<string, object>)
+            {
+                headers = (Dictionary<string, object>)data["headers"];
+            }
 
-        if (onNotification != null)
-        {
-            onNotification("Download intercepted: " + pending.filename);
-        }
+            // Only automatic browser interceptions are deduplicated.
+            // Explicit user-initiated requests may always download again.
+            // Older extension versions did not send autoIntercept.
+            // Only explicit/manual invocations are exempt from deduplication.
+            bool userInitiated = data != null && (
+                (data.ContainsKey("userInitiated") &&
+                 Convert.ToString(data["userInitiated"]).Equals("true", StringComparison.OrdinalIgnoreCase)) ||
+                (data.ContainsKey("type") && !data.ContainsKey("autoIntercept")));
+            bool automatic = !userInitiated;
+            if (automatic && !engine.ReserveAutomaticIntercept(url, referer))
+            {
+                var ignored = new { ok = true, suppressed = true, reason = "already_active_or_recent" };
+                return JsonHelper.Serialize(ignored);
+            }
 
-        var respObj = new { ok = true, pendingId = pending.pendingId, pending = new { pendingId = pending.pendingId, filename = pending.filename } };
-        return JsonHelper.Serialize(respObj);
+            var pending = engine.AddPending(url, title, filename, category, quality, cookies, userAgent, referer, headers, automatic);
+
+            // Prompt Native IDM-Style Download Confirmation Dialog
+            if (DownloaderAppContext.Instance != null)
+            {
+                DownloaderAppContext.Instance.PromptDownload(pending);
+            }
+            else
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        DownloaderAppContext.LaunchDashboard(engine.AppDir);
+                    }
+                    catch { }
+                });
+            }
+
+            if (onNotification != null)
+            {
+                onNotification("Download intercepted: " + pending.filename);
+            }
+
+            var respObj = new { ok = true, pendingId = pending.pendingId, pending = new { pendingId = pending.pendingId, filename = pending.filename } };
+            return JsonHelper.Serialize(respObj);
         }
 
         private static string SafeGetString(Dictionary<string, object> dict, string key, string fallback = "")
