@@ -271,3 +271,23 @@ test('Windows current-user named pipe round trip and malformed frame rejection',
   });
   assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
 });
+
+test('Windows updater ignores Android, prerelease, draft and incomplete releases', { skip: process.platform !== 'win32' }, () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  const start = source.indexOf('private static Dictionary<string, object> SelectWindowsRelease(');
+  const end = source.indexOf('private static Version ParseVersionSafe(', start);
+  assert.ok(start >= 0 && end > start);
+  const code = 'using System; using System.Collections.Generic; using System.Text.RegularExpressions; ' +
+    'public static class ReleaseFixture { ' + source.slice(start, end) +
+    'private static Dictionary<string, object> Release(string tag, bool preview, bool draft, bool complete) {' +
+    'return new Dictionary<string, object> { {"tag_name",tag}, {"prerelease",preview}, {"draft",draft}, ' +
+    '{"assets", complete ? new object[] { Asset("FastDownloader.exe"), Asset("fast-downloader-extension.zip"), Asset("fast-downloader-ui.zip") } : new object[] { Asset("FastDownloader.exe") }} }; } ' +
+    'private static object Asset(string name) { return new Dictionary<string,object> { {"name",name} }; } ' +
+    'public static void Exercise() { object[] list = { Release("android-v9.0.0-alpha.3",true,false,true), ' +
+    'Release("v0.1.31",false,false,true), Release("v0.1.40",true,false,true), Release("v0.1.50",false,true,true), ' +
+    'Release("v0.1.32",false,false,true), Release("v0.1.60",false,false,false) }; ' +
+    'var selected = SelectWindowsRelease(list); if (selected == null || (string)selected["tag_name"] != "v0.1.32") throw new Exception("Incorrect Windows release"); } }';
+  const script = "$ErrorActionPreference = 'Stop'\nAdd-Type -TypeDefinition @'\n" + code + "\n'@\n[ReleaseFixture]::Exercise()\n";
+  const run = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
+});
