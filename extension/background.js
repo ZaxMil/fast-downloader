@@ -119,25 +119,11 @@ async function sendDownloadToApp({ url, title, type = "auto", quality = "best", 
       return { ok: true, data: nativeRes, transport: "native" };
     }
   } catch (err) {
-    console.warn("[FastDownloader] Native messaging attempt error, falling back to HTTP:", err);
+    console.warn("[FastDownloader] Native messaging attempt failed:", err);
   }
 
-  // 2. Fallback: Localhost HTTP Bridge (Port 6801)
-  try {
-    const resp = await fetch(`${FD_API_BASE}/api/intercept`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json().catch(() => null);
-    if (resp.ok && data && data.ok === true && (data.pending || data.pendingId || data.gid || data.refreshed)) {
-      return { ok: true, data: data, transport: "http" };
-    }
-    return { ok: false, error: (data && data.error) || "FastDownloader did not accept the download" };
-  } catch (err) {
-    console.warn("FastDownloader daemon not reachable on port 6801:", err);
-    return { ok: false, error: "App unreachable" };
-  }
+  // Do not send browser credentials to unauthenticated localhost HTTP.
+  return { ok: false, error: "Secure native handoff unavailable. Open or repair FluxGet and try again." };
 }
 
 // 2.5 OPEN FASTDOWNLOADER APP (Native Launch & Focus with HTTP Fallback)
@@ -452,19 +438,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
       } catch (e) {}
 
-      // Fallback to HTTP API
-      try {
-        const resp = await fetch(`${FD_API_BASE}/api/probe`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(probePayload)
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          return sendResponse({ ok: true, data: data });
-        }
-      } catch (e) {}
-
+      // The native probe is the only transport for browser credentials.
       sendResponse({ ok: false, error: "Probe unavailable" });
     })();
     return true;
@@ -588,22 +562,6 @@ async function handleDownloadIntercept(item) {
     if (nativeRes && nativeRes.ok === true &&
         (nativeRes.pending || nativeRes.pendingId || nativeRes.gid || nativeRes.refreshed)) {
       accepted = true;
-    }
-
-    if (!accepted) {
-      try {
-        const resp = await fetch(`${FD_API_BASE}/api/intercept`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
-        const data = await resp.json().catch(() => null);
-        if (data && data.suppressed) return;
-        accepted = !!(resp.ok && data && data.ok === true &&
-          (data.pending || data.pendingId || data.gid || data.refreshed));
-      } catch (e) {
-        console.warn("[FastDownloader] App unavailable; keeping original browser download.", e);
-      }
     }
 
     if (!accepted) {
