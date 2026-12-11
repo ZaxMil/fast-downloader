@@ -83,20 +83,21 @@ async function scenario({ native = { ok: true, pending: { pendingId: "pen_123" }
   events = await scenario({ native: null });
   assert.equal(events.suggested, 1);
   assert.equal(events.canceled, 0, "No acknowledgement means browser remains owner");
-  assert.equal(events.posted, 1);
+  assert.equal(events.posted, 0, "No credentials may be sent through HTTP fallback");
 
   events = await scenario({
     native: { ok: false, error: "native failed" },
     http: { ok: true, json: async () => ({ ok: true, pending: { pendingId: "pen_http" } }) }
   });
-  assert.equal(events.canceled, 1, "Valid localhost fallback may take ownership");
-  assert.equal(events.posted, 1);
+  assert.equal(events.canceled, 0, "Unauthenticated localhost listener must never take ownership");
+  assert.equal(events.posted, 0);
 
   events = await scenario({
     native: null,
     http: { ok: true, json: async () => ({ ok: true }) }
   });
-  assert.equal(events.canceled, 0, "HTTP 200 without a pending ID is not proof of acceptance");
+  assert.equal(events.canceled, 0, "An HTTP acknowledgement is not a secure handoff");
+  assert.equal(events.posted, 0);
 
   events = await scenario({ native: null, http: new Error("network unavailable") });
   assert.equal(events.canceled, 0, "Network errors must preserve Chrome download");
@@ -120,8 +121,8 @@ async function scenario({ native = { ok: true, pending: { pendingId: "pen_123" }
   events = await scenario({
     native: null, http: { ok: true, json: async () => ({ ok: true, suppressed: true }) }
   });
-  assert.equal(events.posted, 1);
-  assert.equal(events.canceled, 0, "Suppressed HTTP request must leave browser alone");
+  assert.equal(events.posted, 0);
+  assert.equal(events.canceled, 0, "Unavailable native handoff must leave browser alone");
   assert.match(SOURCE, /autoIntercept: true/, "Automatic capture must declare itself");
   assert.match(SOURCE, /userInitiated: true/, "Manual capture must permit deliberate re-download");
 
