@@ -3678,7 +3678,7 @@ namespace FastDownloader
 
                         if (dict.ContainsKey("assets"))
                         {
-                            var assets = dict["assets"] as ArrayList;
+                            var assets = dict["assets"] as System.Collections.IEnumerable;
                             if (assets != null)
                             {
                                 foreach (var aObj in assets)
