@@ -234,3 +234,40 @@ test('only the official extension popup can change settings or reload', () => {
   assert.equal(call(1, { type: 'FD_RELOAD_EXTENSION' }, trusted).ok, true);
   assert.equal(reloads, 1);
 });
+
+test('native handoff does not send browser credentials through the dashboard HTTP port', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  const extension = fs.readFileSync(path.join(__dirname, '../../extension/background.js'), 'utf8');
+  assert.match(source, /NativeHandoffPipe\.Send\(json\)/);
+  assert.match(source, /WellKnownSidType\.NetworkSid/);
+  assert.match(source, /PipeAccessRule\(identity\.User/);
+  assert.match(source, /if \(urlPath == "\/api\/intercept"\)[\s\S]{0,240}SendHeaders\(writer, 403/);
+  assert.doesNotMatch(extension, /fetch\(`\$\{FD_API_BASE\}\/api\/(?:intercept|probe)`/);
+  const start = source.indexOf('private object GetPublicPendingDownloads()');
+  const end = source.indexOf('private string HandleNativeIntercept', start);
+  assert.ok(start >= 0 && end > start);
+  assert.doesNotMatch(source.slice(start, end), /p\.(cookies|headers|userAgent|referer)\b/);
+});
+
+test('Windows current-user named pipe round trip and malformed frame rejection', { skip: process.platform !== 'win32' }, () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/Program.cs'), 'utf8');
+  const start = source.indexOf('internal static class NativeHandoffPipe');
+  const end = source.indexOf('public class HttpBridgeServer', start);
+  assert.ok(start >= 0 && end > start);
+  const helper = source.slice(start, end).replace('"FluxGet.Handoff.v1." + identity.User.Value', 'Environment.GetEnvironmentVariable("FLUXGET_PIPE_TEST_NAME")');
+  assert.match(helper, /FLUXGET_PIPE_TEST_NAME/);
+  const code = 'using System; using System.IO; using System.Text; using System.Diagnostics; using System.Threading; ' + helper +
+    'public static class PipeFixture { public static void Exercise() { using (var server = NativeHandoffPipe.CreateServer()) { ' +
+    'Exception failure = null; var thread = new Thread(delegate() { try { server.WaitForConnection(); ' +
+    'string message = NativeHandoffPipe.ReadMessage(server, 5000); NativeHandoffPipe.WriteMessage(server, message, 5000); ' +
+    '} catch(Exception ex) { failure = ex; } }); thread.IsBackground = true; thread.Start(); ' +
+    'string input = "test-" + (char)0x0645 + (char)0x0644; if (NativeHandoffPipe.Send(input) != input) throw new Exception("Unicode mismatch"); ' +
+    'if (!thread.Join(5000)) throw new Exception("Server did not complete"); if (failure != null) throw failure; } ' +
+    'bool rejected = false; try { NativeHandoffPipe.ReadMessage(new MemoryStream(BitConverter.GetBytes(int.MaxValue)), 1000); } catch(IOException) { rejected = true; } ' +
+    'if (!rejected) throw new Exception("Oversized frame accepted"); } }';
+  const script = "$ErrorActionPreference = 'Stop'\nAdd-Type -TypeDefinition @'\n" + code + "\n'@\n[PipeFixture]::Exercise()\n";
+  const run = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    encoding: 'utf8', timeout: 45000, env: { ...process.env, FLUXGET_PIPE_TEST_NAME: 'FluxGet.Test.' + require('node:crypto').randomUUID() }
+  });
+  assert.equal(run.status, 0, run.error?.message || run.stderr || run.stdout);
+});
