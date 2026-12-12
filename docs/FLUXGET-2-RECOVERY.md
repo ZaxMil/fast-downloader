@@ -104,3 +104,9 @@ Every behavior change needs a failing regression case where practical, then pass
 - [x] Refresh RPC now uses correlated response IDs, rejects explicit errors and missing results, requires confirmed pause state before changing the URI, verifies one URI was added and checks option/unpause acknowledgments. Requests have bounded inactivity timeouts and no automatic redirects. Failed refresh returns an explicit failure instead of falling through to enqueue a new task. Changes at `8d5d99fafc4a9d2d97497eabae561d247d954336`.
 - [x] Eight compiled helper cases added at `b3597d51aa670a3b49f89f03019e069b9a502f36`; latest CI pending.
 - [ ] Partial refresh failure may leave the original task paused or its URI changed; no transactional rollback yet. Existing stale headers, actual aria2 redirect forwarding, concurrent refresh ownership and authenticated dashboard remain unresolved. Live engine fixture and real Windows smoke tests pending. No merge or release.
+
+## Framework runtime test checkpoint — 2026-12-12
+
+- [x] Exact candidate `c312bde38f4a59d9274a1ce92efb9dd173288bd0`: download regression 48941515972 passed; Windows assets 48941515970 failed in compiled refresh JSON-RPC tests because PowerShell CoreCLR could not load System.Web.Util.Utf16StringValidator. Subsequent updater and packaging checks were skipped, not passed.
+- [x] Revision `73d25d4084cd3ff87d93fa719766e08becd99b22` runs the existing compiled recovery tests in Windows PowerShell Desktop, matching the shipped .NET Framework executable. Child failure propagates; missing host fails closed. No test assertions removed, no production behavior changed.
+- [ ] Verify new exact-head Windows CI, including all eight refresh cases and previously skipped updater checks. Real Windows PC smoke tests, transactional refresh rollback, stale credentials, redirect isolation and all remaining gates are still pending. No merge or release.
