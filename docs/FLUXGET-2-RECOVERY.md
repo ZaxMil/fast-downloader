@@ -76,3 +76,10 @@ Every behavior change needs a failing regression case where practical, then pass
 - [ ] Reconcile branding PR #31; authenticated dashboard, direct-file credentials/redirects, signed updates, persistent queue/history, reliability and migration gates remain open.
 - [ ] Benchmark native prototypes and legacy Windows process tree; size, RAM, CPU and startup targets remain unverified.
 - [ ] No merge or publication until acceptance gates are met.
+
+## Branding reconciliation checkpoint — 2026-12-12
+
+- [x] Exact candidate `a70a61dc94b2da598ec354221a86b38e05920f08`: download regression 48918792832 and Windows release assets 48918792772 both completed successfully after the legacy fixture fix. Cross-platform/VPS and real-PC smoke evidence for this revision remains outstanding.
+- [x] PR #31 palette-only patch reconciled into PR #34 at `6161b0610fe7aa50e3d314d7c80ec16cfd3d03b7`; original 68 added CSS lines retained, no layout or handler replacement. Existing legal acknowledgment retained. Added regression guard at `350dda1ff77490232efff6d0fdd5ae71d77ecf77` for palette-only declarations, light/dark selectors and semantic success/error colors.
+- [ ] New candidate CI and actual Windows light/dark visual review; icon, native host branding and performance are not addressed by this CSS patch.
+- [ ] Next security milestone: authenticated dashboard commands and direct-file credential/redirect safety. No merge or release; all previous outstanding gates remain.
