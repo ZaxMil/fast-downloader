@@ -1,4 +1,13 @@
 $ErrorActionPreference = 'Stop'
+# The shipped executable targets .NET Framework, including System.Web.Extensions.
+# PowerShell 7 hosts CoreCLR and cannot execute its legacy JSON serializer reliably.
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    $desktopHost = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $desktopHost)) { throw 'Windows PowerShell is required for .NET Framework runtime tests.' }
+    & $desktopHost -NoLogo -NoProfile -NonInteractive -File $PSCommandPath
+    if ($LASTEXITCODE -ne 0) { throw "Framework runtime tests failed (exit $LASTEXITCODE)." }
+    return
+}
 $Root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $Root 'FastDownloader.exe'
 if (-not (Test-Path $exe)) { throw 'Compile the native app before running recovery logic tests.' }
@@ -37,3 +46,37 @@ $digestArgs = New-Object 'System.Object[]' 1
 $digestArgs[0] = $release.PSObject.BaseObject
 Assert-Equal ($digestMethod.Invoke($null, $digestArgs)) ('a' * 64) 'Official SHA-256 digest parsed'
 Write-Host 'PASS runtime logic tests; no network or user files accessed'
+
+$probe = $asm.GetType('FastDownloader.UrlProbeHelper', $true)
+$origin = [Uri]'https://example.com/file'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com/next', $true)) $true 'Same HTTPS origin retains probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://cdn.example.com/next', $true)) $false 'Sibling host loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com:8443/next', $true)) $false 'Different port loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'http://example.com/next', $true)) $false 'Downgrade loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com/next', $false)) $false 'Trust cannot be restored after cross-origin redirect'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://user@example.com/next', $true)) $false 'Userinfo destination loses probe headers'
+
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','sid=fixture','Agent','https://example.com/')) $true 'HTTPS cookie handoff accepted'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('http://example.com/file','','Agent','')) $true 'Public HTTP download accepted'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('http://example.com/file','sid=fixture','','')) $false 'Plaintext cookie handoff rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://user:pass@example.com/file','','','')) $false 'Embedded credentials rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('file:///C:/fixture','','','')) $false 'Non-HTTP destination rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file',"sid=fixture`r`nX-Test: injected",'','')) $false 'Cookie header injection rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','',"Agent`nX-Test: injected",'')) $false 'User agent injection rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','','',"ref`rX-Test: injected")) $false 'Referer injection rejected'
+
+# Refresh JSON-RPC errors must not be interpreted as successful HTTP responses.
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture","result":"gid"}','fixture')) 'gid' 'Refresh accepts matching result'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture","error":{"code":1,"message":"failed"}}','fixture')) $null 'Refresh rejects RPC error'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"other","result":"gid"}','fixture')) $null 'Refresh rejects mismatched response'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture"}','fixture')) $null 'Refresh rejects missing result'
+Assert-Equal (Invoke-Helper $engine 'RefreshRpcSucceeded' @('OK','gid')) $false 'Unexpected acknowledgment rejected'
+Assert-Equal (Invoke-Helper $engine 'RefreshRpcSucceeded' @('gid','gid')) $true 'Matching acknowledgment accepted'
+$counts = New-Object System.Collections.ArrayList
+[void]$counts.Add([int]1)
+[void]$counts.Add([int]0)
+$countArgs = New-Object 'System.Object[]' 1
+$countArgs[0] = $counts.PSObject.BaseObject
+Assert-Equal ($engine.GetMethod('RefreshUriAdded',$flags).Invoke($null,$countArgs)) $false 'No added URI is failure'
+$counts[1] = [int]1
+Assert-Equal ($engine.GetMethod('RefreshUriAdded',$flags).Invoke($null,$countArgs)) $true 'One added URI acknowledged'

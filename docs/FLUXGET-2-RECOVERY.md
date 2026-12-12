@@ -66,3 +66,47 @@ Every behavior change needs a failing regression case where practical, then pass
 - Dashboard pending responses exclude raw cookie and header values. The dashboard still exposes necessary task metadata and the other HTTP endpoints remain outside this gate.
 - Windows pipe round-trip and malformed-frame tests added, plus updated interception regression coverage. Current-revision CI and real browser integration are pending.
 - This is OS account-level isolation, not proof of the exact executable or protection against a malicious process running as the same Windows user. Native host/server identity verification, authenticated dashboard commands, direct-file credentials/redirect safety, release signatures, and real-world update migration remain open. Do not claim the full security gate is complete.
+
+## Candidate checkpoint — 2026-12-12
+
+- [x] Released baseline v0.1.32: main `470f41b5617f197929ee76c09d99be03ce85f9f9`; draft PR #34 reconciles legal PR #32, including bilingual local acknowledgment and installer wording. MIT rights preserved; legal review remains pending.
+- [x] Candidate `8dd8c46ef7f635d65f18f08b141f6906d17e7e69`: download regression run 48905367067 passed. Windows run 48905367078 failed at the real updater rehearsal because the unauthenticated GitHub release API returned a rate-limit error. No full Windows pass claimed.
+- [x] Revision `1d993db64a45f56dd08330e1376128355d341a47` removes that metadata dependency from the legacy rehearsal by pinning the published v0.1.31 executable SHA-256 (98622600dd3c67556ccf0f05b88dfebbf1f33721abb1002ea0c493bf84c9c6e1), verified against release metadata on 2026-12-12. The real executable download and digest check remain mandatory; no test skipped. This is a CI fixture pin, not production release signing.
+- [ ] Verify exact latest candidate CI, including legacy upgrade, rollback, Windows build, cross-platform and VPS checks; real PC smoke test still unavailable.
+- [ ] Reconcile branding PR #31; authenticated dashboard, direct-file credentials/redirects, signed updates, persistent queue/history, reliability and migration gates remain open.
+- [ ] Benchmark native prototypes and legacy Windows process tree; size, RAM, CPU and startup targets remain unverified.
+- [ ] No merge or publication until acceptance gates are met.
+
+## Branding reconciliation checkpoint — 2026-12-12
+
+- [x] Exact candidate `a70a61dc94b2da598ec354221a86b38e05920f08`: download regression 48918792832 and Windows release assets 48918792772 both completed successfully after the legacy fixture fix. Cross-platform/VPS and real-PC smoke evidence for this revision remains outstanding.
+- [x] PR #31 palette-only patch reconciled into PR #34 at `6161b0610fe7aa50e3d314d7c80ec16cfd3d03b7`; original 68 added CSS lines retained, no layout or handler replacement. Existing legal acknowledgment retained. Added regression guard at `350dda1ff77490232efff6d0fdd5ae71d77ecf77` for palette-only declarations, light/dark selectors and semantic success/error colors.
+- [ ] New candidate CI and actual Windows light/dark visual review; icon, native host branding and performance are not addressed by this CSS patch.
+- [ ] Next security milestone: authenticated dashboard commands and direct-file credential/redirect safety. No merge or release; all previous outstanding gates remain.
+
+## Direct metadata redirect checkpoint — 2026-12-12
+
+- [x] Exact branding candidate `b91e9b812c64ac64d3636349098f94b23e72e7e2`: download regression 48925249340 and Windows assets 48925249375 passed. No cross-platform/VPS or real-PC result established for that head.
+- [x] Direct metadata HEAD probes now manually follow at most five redirects; caller headers are sent only on the original HTTPS origin, never restored after a host, port or scheme change. Reject non-HTTP(S) and userinfo destinations before sending requests. HTTP-only authenticated metadata may now fall back to filename-only results; this is an intentional security tradeoff.
+- [x] Added compiled helper policy cases and source guards at `84fa2159cf195dee6ee19fb776d74b706c4ec960`; execution and live redirect fixture remain pending.
+- [ ] Actual aria2 transfers and refresh still need credential/redirect handling, authenticated dashboard commands, and integration tests. This is not full direct-download security or SSRF protection; no release or merge. Real Windows smoke tests remain outstanding.
+
+## Direct handoff validation checkpoint — 2026-12-12
+
+- [x] Exact metadata candidate `df542d9c555c7caf6186d7c0f93901f10aa05884`: download regression 48930478405 and Windows release assets 48930478419 passed. Cross-platform/VPS and real-PC evidence still outstanding.
+- [x] Direct aria2 add and refresh entrypoints reject malformed/non-HTTP(S) URLs, embedded userinfo, control characters in URL/cookie/user-agent/referer, and cookies on plaintext HTTP before engine RPC. Public HTTP downloads remain supported. HTTP authenticated downloads and non-HTTP schemes are intentionally rejected by this entrypoint; compatibility review remains required.
+- [x] Compiled helper regression cases added at `f440f63fba35b5b59f3c2ea6e637b6bb6d12f6f7`; new candidate execution pending.
+- [ ] This is input validation only: aria2 redirect forwarding, stale refresh headers, refresh RPC error handling and authenticated dashboard remain unresolved. Do not claim full credential isolation. No merge/release; real Windows smoke tests pending.
+
+## Refresh acknowledgment checkpoint — 2026-12-12
+
+- [x] Exact direct handoff candidate `4678df662493ccbcd2016429c9897a950b3fc0db`: download regression 48936057774 and Windows assets 48936057775 passed.
+- [x] Refresh RPC now uses correlated response IDs, rejects explicit errors and missing results, requires confirmed pause state before changing the URI, verifies one URI was added and checks option/unpause acknowledgments. Requests have bounded inactivity timeouts and no automatic redirects. Failed refresh returns an explicit failure instead of falling through to enqueue a new task. Changes at `8d5d99fafc4a9d2d97497eabae561d247d954336`.
+- [x] Eight compiled helper cases added at `b3597d51aa670a3b49f89f03019e069b9a502f36`; latest CI pending.
+- [ ] Partial refresh failure may leave the original task paused or its URI changed; no transactional rollback yet. Existing stale headers, actual aria2 redirect forwarding, concurrent refresh ownership and authenticated dashboard remain unresolved. Live engine fixture and real Windows smoke tests pending. No merge or release.
+
+## Framework runtime test checkpoint — 2026-12-12
+
+- [x] Exact candidate `c312bde38f4a59d9274a1ce92efb9dd173288bd0`: download regression 48941515972 passed; Windows assets 48941515970 failed in compiled refresh JSON-RPC tests because PowerShell CoreCLR could not load System.Web.Util.Utf16StringValidator. Subsequent updater and packaging checks were skipped, not passed.
+- [x] Revision `73d25d4084cd3ff87d93fa719766e08becd99b22` runs the existing compiled recovery tests in Windows PowerShell Desktop, matching the shipped .NET Framework executable. Child failure propagates; missing host fails closed. No test assertions removed, no production behavior changed.
+- [ ] Verify new exact-head Windows CI, including all eight refresh cases and previously skipped updater checks. Real Windows PC smoke tests, transactional refresh rollback, stale credentials, redirect isolation and all remaining gates are still pending. No merge or release.

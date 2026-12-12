@@ -40,3 +40,10 @@ for (const method of ["StartYtDlp(", "ResumeTask(", "PauseTask(", "RemoveTask("]
   assert.ok(code.includes(method), "Existing task operation preserved: " + method);
 
 console.log("PASS: verified staged updater, video error classification, retry, FFmpeg, progress and watchdog guards");
+
+const probe = code.slice(code.indexOf("private static HttpWebResponse GetDirectProbeResponse"), code.indexOf("public static string DetermineCategory"));
+assert.match(probe, /req\.AllowAutoRedirect = false/);
+assert.match(probe, /if \(trusted\)\s*\{\s*if \(!string\.IsNullOrEmpty\(cookies\)\)/);
+assert.match(probe, /trusted = CanForwardProbeHeaders\(current, next, trusted\)/);
+assert.match(probe, /hop == 5/);
+assert.match(probe, /!string\.IsNullOrEmpty\(current\.UserInfo\)/);

@@ -2749,6 +2749,74 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
  .compact-header-action {transition:none !important;animation:none !important;}
 }
 /* COMPACT-DESKTOP-CSS-END */
+
+/* FluxGet brand palette — color declarations only; preserve all UI geometry and behavior. */
+:root[data-theme="light"] {
+  --bg-base:#F4F8FF; --bg-sidebar:#FFFFFF; --bg-surface:#FFFFFF;
+  --bg-surface-hover:#EAF2FF; --bg-input:#F5FAFF;
+  --border-color:#D4E1F3; --border-subtle:#E5EDF8;
+  --text-main:#101D3B; --text-muted:#405778; --text-dim:#516887;
+  --emerald:#0056C9; --emerald-glow:rgba(0,107,255,.15); --emerald-dark:#DCEAFF;
+  --cyan:#006BCE; --cyan-glow:rgba(0,107,206,.15); --blue:#006BFF;
+  --flux-accent:#0056C9; --flux-tint:#E5F0FF; --flux-tint-strong:#D4E6FF;
+  --flux-progress-end:#0079CC; --flux-success:#087A50; --flux-success-bg:#E7F7EF;
+  --flux-success-border:#A8DCC4;
+}
+:root:not([data-theme="light"]) {
+  --bg-base:#080F2E; --bg-sidebar:#0C1636; --bg-surface:#111C42;
+  --bg-surface-hover:#182952; --bg-input:#0D1837;
+  --border-color:#24365C; --border-subtle:#1C2B4E;
+  --text-main:#F5FAFF; --text-muted:#B5C8E6; --text-dim:#91A8CE;
+  --emerald:#00E5FF; --emerald-glow:rgba(0,229,255,.16); --emerald-dark:#102F57;
+  --cyan:#00E5FF; --cyan-glow:rgba(0,229,255,.16); --blue:#006BFF;
+  --flux-accent:#00E5FF; --flux-tint:#142B53; --flux-tint-strong:#1B3D69;
+  --flux-progress-end:#00E5FF; --flux-success:#5AE2A5; --flux-success-bg:#103829;
+  --flux-success-border:#28694D;
+}
+:root { --flux-primary:#0061E6; --flux-primary-hover:#0051C7; }
+:root:not([data-theme="light"]) :is(.titlebar,.action-toolbar,.bottom-bar,.modal-card,.modal-header,.modal-footer,.app-menubar,.menu-dropdown,.disk-space-card) {
+  background:var(--bg-surface); border-color:var(--border-color);
+}
+:root:not([data-theme="light"]) :is(.form-input,.form-select,.search-input) {
+  background:var(--bg-input) !important; border-color:var(--border-color) !important; color:var(--text-main) !important;
+}
+:root:not([data-theme="light"]) :is(.form-input,.form-select,.search-input):focus {
+  border-color:var(--flux-accent) !important;
+}
+:root:not([data-theme="light"]) :is(.file-icon-box,.sidebar-badge,.icon-action-btn,.toolbar-select-box) {
+  background:var(--bg-surface-hover); border-color:var(--border-color); color:var(--text-muted);
+}
+:root:not([data-theme="light"]) thead th { background:var(--bg-surface-hover); border-color:var(--border-color); color:var(--text-muted); }
+:root[data-theme] .compact-brand-mark { background:var(--flux-primary); color:#FFFFFF; }
+:root[data-theme] :is(.btn-primary,.btn-add-primary), :root[data-theme] .action-toolbar .btn-add-primary {
+  background:var(--flux-primary) !important; border-color:var(--flux-primary) !important; color:#FFFFFF !important;
+}
+:root[data-theme] :is(.btn-primary,.btn-add-primary):hover, :root[data-theme] .action-toolbar .btn-add-primary:hover {
+  background:var(--flux-primary-hover) !important; border-color:var(--flux-primary-hover) !important; color:#FFFFFF !important;
+}
+:root[data-theme] :is(.sidebar-item.active,.sidebar-item.active .sidebar-badge,.menu-item.open .menu-btn,.btn-toggle-grab.active,.brand-pro-tag) {
+  background:var(--flux-tint); color:var(--flux-accent); border-color:var(--flux-accent);
+}
+:root[data-theme] .sidebar-item.active .sidebar-badge { background:var(--flux-tint-strong); color:var(--flux-accent); }
+:root[data-theme] #downloadsTable tbody tr.selected { background:var(--flux-tint) !important; }
+:root[data-theme] :is(.speed-pill,.status-tag.downloading) { color:var(--flux-accent); background:var(--flux-tint); border-color:var(--flux-accent); }
+:root[data-theme] #downloadsTable .speed-pill { color:var(--flux-accent); background:transparent; }
+:root[data-theme] :is(.progress-fill,.progress-fill.active), :root[data-theme] #downloadsTable .progress-fill {
+  background:linear-gradient(90deg,var(--flux-primary),var(--flux-progress-end));
+}
+:root[data-theme] :is(.progress-fill.finished,.progress-fill.complete,.progress-fill.completed,.chunk-block.completed), :root[data-theme] #downloadsTable :is(.progress-fill.finished,.progress-fill.complete,.progress-fill.completed) {
+  background:var(--flux-success) !important;
+}
+:root[data-theme] .status-tag.completed, :root[data-theme] #downloadsTable .status-tag.completed, :root[data-theme] .sys-badge-active {
+  color:var(--flux-success); background:var(--flux-success-bg); border-color:var(--flux-success-border);
+}
+:root[data-theme] .status-dot { background:var(--flux-success); }
+:root[data-theme] .progress-fill.error, :root[data-theme] #downloadsTable .progress-fill.error { background:var(--rose) !important; }
+:root[data-theme] :is(.progress-track,.disk-progress-bar) { background:var(--border-color); }
+:root[data-theme] .action-toolbar .btn-toggle-grab.active { background:var(--flux-tint); color:var(--flux-accent); border-color:var(--flux-accent); }
+:root[data-theme] #downloadsTable .icon-action-btn:hover { color:var(--flux-accent); border-color:var(--flux-accent); }
+:root[data-theme] :is(.btn-tb-customize:hover,.btn-toggle-grab:hover) { background:var(--flux-tint) !important; border-color:var(--flux-accent) !important; color:var(--flux-accent) !important; }
+
   </style>
 </head>
 <body>
@@ -2974,6 +3042,9 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
           <div class="menu-action" onclick="showShortcutsModal()">
             <span class="menu-action-label" data-i18n="menuShortcuts">Keyboard Shortcuts Guide</span>
             <span class="menu-shortcut">F1</span>
+          </div>
+          <div class="menu-action" onclick="showLegalNotice(false)">
+            <span class="menu-action-label" id="legalMenuLabel">Legal Notice</span>
           </div>
           <div class="menu-action" onclick="showAboutModal()">
             <span class="menu-action-label" data-i18n="menuAbout">About FastDownloader Pro</span>
@@ -3910,6 +3981,23 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
       </div>
     </div>
   </div>
+
+  <!-- Versioned legal acknowledgment; desktop dashboard only. -->
+  <dialog id="legalNoticeDialog" aria-labelledby="legalNoticeTitle" style="width:min(560px,92vw);max-height:90vh;overflow:auto;border:1px solid var(--border-color);border-radius:12px;background:var(--bg-surface);color:var(--text-main);padding:24px;">
+    <h2 id="legalNoticeTitle" style="margin:0 0 14px;font-size:20px;">FluxGet — Legal Notice</h2>
+    <div id="legalNoticeBody" style="font-size:13px;line-height:1.7;white-space:pre-line;"></div>
+    <p style="margin:12px 0;"><button type="button" class="btn" id="legalFullNotice" onclick="openExternalUrl('https://github.com/ZaxMil/fast-downloader/blob/main/DISCLAIMER.md')">Full legal disclaimer</button></p>
+    <div id="legalAcceptanceControls">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;"><input type="checkbox" id="legalNoticeCheck" onchange="document.getElementById('legalAcceptButton').disabled=!this.checked"><span id="legalNoticeCheckLabel">I have read and understood this legal notice.</span></label>
+      <p id="legalNoticeStatus" role="status" style="color:var(--text-muted);font-size:12px;min-height:16px;"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+        <button type="button" class="btn" id="legalDeclineButton" onclick="declineLegalNotice()">Decline</button>
+        <button type="button" class="btn btn-primary" id="legalAcceptButton" disabled onclick="acceptLegalNotice()">Acknowledge &amp; Continue</button>
+      </div>
+    </div>
+    <button type="button" class="btn btn-primary" id="legalCloseButton" hidden onclick="document.getElementById('legalNoticeDialog').close()">Close</button>
+  </dialog>
+  <style>#legalNoticeDialog::backdrop{background:rgba(0,0,0,.72)}#legalNoticeDialog [hidden]{display:none!important}#legalNoticeDialog button:disabled{opacity:.5;cursor:not-allowed}</style>
 
   <!-- MODAL: ABOUT -->
   <div class="modal-overlay" id="aboutModal">
@@ -8390,6 +8478,60 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
       });
     }
 
+    // Keep legal acknowledgment versioned independently of app updates.
+    const LEGAL_NOTICE_VERSION = '2026-12-08-v1';
+    const LEGAL_NOTICE_KEY = 'fluxget_legal_notice_acknowledged';
+    let legalAcknowledgmentRequired = false;
+    function legalCopy() {
+      return currentLang === 'ar' ? {
+        title: 'إشعار قانوني', menu: 'الإشعار القانوني',
+        body: 'هذا البرنامج مخصص للاستخدام المشروع. يتحمل المستخدم مسؤولية استخدامه والتأكد من امتثاله للقوانين وحقوق النشر والتراخيص وشروط الأطراف الثالثة. لا ينزّل المستخدم إلا المحتوى الذي يحق له تنزيله قانونًا.\n\nلا يشجع المطورون القرصنة أو انتهاك حقوق النشر أو الوصول أو التوزيع غير المشروع أو تجاوز قيود الوصول بصورة غير قانونية. لا يتحكم المطورون في محتوى الأطراف الثالثة ولا يضمنون سلامته أو مشروعيته.\n\nيُقدَّم البرنامج بحالته الراهنة دون ضمانات، ولا يتحمل المطورون والمساهمون وأصحاب حقوق النشر المسؤولية عن الأضرار أو الخسائر الناتجة عن الاستخدام أو سوء الاستخدام أو تعذر الاستخدام، وذلك إلى أقصى حد يسمح به القانون. لا يستبعد هذا الإشعار أي مسؤولية لا يجوز استبعادها قانونًا، ولا يغير حقوق الترخيص مفتوح المصدر.',
+        full:'النص القانوني الكامل', check:'قرأت الإشعار القانوني وفهمته.', decline:'رفض', accept:'إقرار ومتابعة', close:'إغلاق', declined:'يمكنك إغلاق النافذة إذا كنت لا ترغب في المتابعة.', error:'تعذر حفظ الإقرار. تحقق من إعدادات التخزين في المتصفح وحاول مجددًا.'
+      } : {
+        title:'FluxGet — Legal Notice', menu:'Legal Notice',
+        body:'FluxGet is intended for lawful use. You are responsible for your use of the software and compliance with applicable laws, copyright, licensing requirements and third-party terms. Download only content you are legally entitled to download.\n\nThe developers do not endorse piracy, copyright infringement, unauthorized access, unlawful distribution or unlawful circumvention of access controls. The developers do not control third-party content or warrant its safety or legality.\n\nThe software is provided AS IS, without warranties. To the maximum extent permitted by law, developers, contributors and copyright holders are not liable for claims, damages or losses arising from use, misuse or inability to use the software. Nothing excludes liability that cannot lawfully be excluded or alters the MIT License rights.',
+        full:'Full legal disclaimer', check:'I have read and understood this legal notice.', decline:'Decline', accept:'Acknowledge & Continue', close:'Close', declined:'Close this window if you do not wish to continue.', error:'Could not save acknowledgment. Check browser storage settings and try again.'
+      };
+    }
+    function showLegalNotice(required) {
+      const dlg = document.getElementById('legalNoticeDialog');
+      if (dlg.open) return;
+      legalAcknowledgmentRequired = required;
+      const copy = legalCopy();
+      const labels = {legalNoticeTitle:copy.title,legalNoticeBody:copy.body,legalFullNotice:copy.full,legalNoticeCheckLabel:copy.check,legalDeclineButton:copy.decline,legalAcceptButton:copy.accept,legalCloseButton:copy.close};
+      Object.keys(labels).forEach(id=>document.getElementById(id).textContent=labels[id]);
+      dlg.dir = currentLang === 'ar' ? 'rtl' : 'ltr';
+      document.getElementById('legalNoticeStatus').textContent='';
+      document.getElementById('legalNoticeCheck').checked=false;
+      document.getElementById('legalAcceptButton').disabled=true;
+      document.getElementById('legalAcceptanceControls').hidden=!required;
+      document.getElementById('legalCloseButton').hidden=required;
+      closeAllMenus();
+      dlg.showModal();
+    }
+    function acceptLegalNotice() {
+      if (!legalAcknowledgmentRequired || !document.getElementById('legalNoticeCheck').checked) return;
+      try {
+        localStorage.setItem(LEGAL_NOTICE_KEY,LEGAL_NOTICE_VERSION);
+        legalAcknowledgmentRequired=false;
+        document.getElementById('legalNoticeDialog').close();
+      } catch (error) { document.getElementById('legalNoticeStatus').textContent=legalCopy().error; }
+    }
+    function declineLegalNotice() {
+      document.getElementById('legalNoticeCheck').checked=false;
+      document.getElementById('legalAcceptButton').disabled=true;
+      document.getElementById('legalNoticeStatus').textContent=legalCopy().declined;
+    }
+    function initLegalNotice() {
+      const dlg=document.getElementById('legalNoticeDialog');
+      document.getElementById('legalMenuLabel').textContent=legalCopy().menu;
+      dlg.addEventListener('cancel',event=>{if(legalAcknowledgmentRequired)event.preventDefault();});
+      dlg.addEventListener('keydown',event=>event.stopPropagation());
+      let accepted=false;
+      try { accepted=localStorage.getItem(LEGAL_NOTICE_KEY)===LEGAL_NOTICE_VERSION; } catch(error) {}
+      if (!accepted) showLegalNotice(true);
+    }
+
     // MODAL HELPERS
     function showShortcutsModal() { closeAllMenus(); showModal('shortcutsModal'); }
     function closeShortcutsModal() { closeModal('shortcutsModal'); }
@@ -8549,6 +8691,8 @@ button:focus-visible,[role="button"]:focus-visible {outline:2px solid var(--cyan
     window.addEventListener('resize', syncDownloadTableWidth);
     initHeaderDragAndDrop();
     setupHeaderDblClickEdit();
+
+    initLegalNotice();
 
     // Start Polling Loop
     loadNotificationPreference();
