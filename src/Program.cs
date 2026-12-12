@@ -679,49 +679,7 @@ namespace FastDownloader
 
             try
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "HEAD";
-                req.Timeout = 6000;
-                req.AllowAutoRedirect = true;
-                req.MaximumAutomaticRedirections = 5;
-
-                if (!string.IsNullOrEmpty(userAgent))
-                {
-                    req.UserAgent = userAgent;
-                }
-                else
-                {
-                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-                }
-
-                if (!string.IsNullOrEmpty(cookies))
-                {
-                    req.Headers[HttpRequestHeader.Cookie] = cookies;
-                }
-
-                if (customHeaders != null)
-                {
-                    foreach (var kvp in customHeaders)
-                    {
-                        try
-                        {
-                            if (kvp.Value != null)
-                            {
-                                string k = kvp.Key;
-                                string v = kvp.Value.ToString();
-                                if (string.Equals(k, "referer", StringComparison.OrdinalIgnoreCase)) req.Referer = v;
-                                else if (!string.Equals(k, "cookie", StringComparison.OrdinalIgnoreCase) &&
-                                         !string.Equals(k, "user-agent", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    req.Headers[k] = v;
-                                }
-                            }
-                        }
-                        catch { }
-                    }
-                }
-
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (HttpWebResponse resp = GetDirectProbeResponse(url, cookies, userAgent, customHeaders))
                 {
                     res.ok = true;
                     res.finalUrl = resp.ResponseUri.ToString();
@@ -809,6 +767,67 @@ namespace FastDownloader
                 res.category = "General";
                 return res;
             }
+        }
+
+        // Never forward caller-supplied headers after leaving the original HTTPS origin.
+        private static bool CanForwardProbeHeaders(Uri previous, Uri next, bool stillTrusted)
+        {
+            return stillTrusted && previous.Scheme == Uri.UriSchemeHttps &&
+                next.Scheme == Uri.UriSchemeHttps &&
+                string.Equals(previous.IdnHost, next.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                previous.Port == next.Port && string.IsNullOrEmpty(next.UserInfo);
+        }
+
+        private static HttpWebResponse GetDirectProbeResponse(string url, string cookies, string userAgent, Dictionary<string, object> customHeaders)
+        {
+            Uri current = new Uri(url);
+            bool trusted = current.Scheme == Uri.UriSchemeHttps;
+            for (int hop = 0; hop <= 5; hop++)
+            {
+                if ((current.Scheme != Uri.UriSchemeHttp && current.Scheme != Uri.UriSchemeHttps) ||
+                    !string.IsNullOrEmpty(current.UserInfo))
+                    throw new IOException("Unsupported probe destination.");
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(current);
+                req.Method = "HEAD";
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 6000;
+                req.AllowAutoRedirect = false;
+                req.UserAgent = trusted && !string.IsNullOrEmpty(userAgent) ? userAgent :
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
+                if (trusted)
+                {
+                    if (!string.IsNullOrEmpty(cookies)) req.Headers[HttpRequestHeader.Cookie] = cookies;
+                    if (customHeaders != null)
+                    {
+                        foreach (var kvp in customHeaders)
+                        {
+                            try
+                            {
+                                if (kvp.Value == null) continue;
+                                string k = kvp.Key;
+                                string v = kvp.Value.ToString();
+                                if (string.Equals(k, "referer", StringComparison.OrdinalIgnoreCase)) req.Referer = v;
+                                else if (!string.Equals(k, "cookie", StringComparison.OrdinalIgnoreCase) &&
+                                         !string.Equals(k, "user-agent", StringComparison.OrdinalIgnoreCase))
+                                    req.Headers[k] = v;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                HttpWebResponse response = (HttpWebResponse)req.GetResponse();
+                int status = (int)response.StatusCode;
+                if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                    return response;
+                string location;
+                using (response) { location = response.Headers["Location"]; }
+                Uri next;
+                if (hop == 5 || string.IsNullOrEmpty(location) || !Uri.TryCreate(current, location, out next))
+                    throw new IOException("Invalid or excessive probe redirects.");
+                trusted = CanForwardProbeHeaders(current, next, trusted);
+                current = next;
+            }
+            throw new IOException("Excessive probe redirects.");
         }
 
         public static string DetermineCategory(string filename, string contentType)
