@@ -1,4 +1,13 @@
 $ErrorActionPreference = 'Stop'
+# The shipped executable targets .NET Framework, including System.Web.Extensions.
+# PowerShell 7 hosts CoreCLR and cannot execute its legacy JSON serializer reliably.
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    $desktopHost = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $desktopHost)) { throw 'Windows PowerShell is required for .NET Framework runtime tests.' }
+    & $desktopHost -NoLogo -NoProfile -NonInteractive -File $PSCommandPath
+    if ($LASTEXITCODE -ne 0) { throw "Framework runtime tests failed (exit $LASTEXITCODE)." }
+    return
+}
 $Root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $Root 'FastDownloader.exe'
 if (-not (Test-Path $exe)) { throw 'Compile the native app before running recovery logic tests.' }
