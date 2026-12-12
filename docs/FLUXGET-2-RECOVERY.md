@@ -97,3 +97,10 @@ Every behavior change needs a failing regression case where practical, then pass
 - [x] Direct aria2 add and refresh entrypoints reject malformed/non-HTTP(S) URLs, embedded userinfo, control characters in URL/cookie/user-agent/referer, and cookies on plaintext HTTP before engine RPC. Public HTTP downloads remain supported. HTTP authenticated downloads and non-HTTP schemes are intentionally rejected by this entrypoint; compatibility review remains required.
 - [x] Compiled helper regression cases added at `f440f63fba35b5b59f3c2ea6e637b6bb6d12f6f7`; new candidate execution pending.
 - [ ] This is input validation only: aria2 redirect forwarding, stale refresh headers, refresh RPC error handling and authenticated dashboard remain unresolved. Do not claim full credential isolation. No merge/release; real Windows smoke tests pending.
+
+## Refresh acknowledgment checkpoint — 2026-12-12
+
+- [x] Exact direct handoff candidate `4678df662493ccbcd2016429c9897a950b3fc0db`: download regression 48936057774 and Windows assets 48936057775 passed.
+- [x] Refresh RPC now uses correlated response IDs, rejects explicit errors and missing results, requires confirmed pause state before changing the URI, verifies one URI was added and checks option/unpause acknowledgments. Requests have bounded inactivity timeouts and no automatic redirects. Failed refresh returns an explicit failure instead of falling through to enqueue a new task. Changes at `8d5d99fafc4a9d2d97497eabae561d247d954336`.
+- [x] Eight compiled helper cases added at `b3597d51aa670a3b49f89f03019e069b9a502f36`; latest CI pending.
+- [ ] Partial refresh failure may leave the original task paused or its URI changed; no transactional rollback yet. Existing stale headers, actual aria2 redirect forwarding, concurrent refresh ownership and authenticated dashboard remain unresolved. Live engine fixture and real Windows smoke tests pending. No merge or release.
