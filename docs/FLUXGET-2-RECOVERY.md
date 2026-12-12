@@ -83,3 +83,10 @@ Every behavior change needs a failing regression case where practical, then pass
 - [x] PR #31 palette-only patch reconciled into PR #34 at `6161b0610fe7aa50e3d314d7c80ec16cfd3d03b7`; original 68 added CSS lines retained, no layout or handler replacement. Existing legal acknowledgment retained. Added regression guard at `350dda1ff77490232efff6d0fdd5ae71d77ecf77` for palette-only declarations, light/dark selectors and semantic success/error colors.
 - [ ] New candidate CI and actual Windows light/dark visual review; icon, native host branding and performance are not addressed by this CSS patch.
 - [ ] Next security milestone: authenticated dashboard commands and direct-file credential/redirect safety. No merge or release; all previous outstanding gates remain.
+
+## Direct metadata redirect checkpoint — 2026-12-12
+
+- [x] Exact branding candidate `b91e9b812c64ac64d3636349098f94b23e72e7e2`: download regression 48925249340 and Windows assets 48925249375 passed. No cross-platform/VPS or real-PC result established for that head.
+- [x] Direct metadata HEAD probes now manually follow at most five redirects; caller headers are sent only on the original HTTPS origin, never restored after a host, port or scheme change. Reject non-HTTP(S) and userinfo destinations before sending requests. HTTP-only authenticated metadata may now fall back to filename-only results; this is an intentional security tradeoff.
+- [x] Added compiled helper policy cases and source guards at `84fa2159cf195dee6ee19fb776d74b706c4ec960`; execution and live redirect fixture remain pending.
+- [ ] Actual aria2 transfers and refresh still need credential/redirect handling, authenticated dashboard commands, and integration tests. This is not full direct-download security or SSRF protection; no release or merge. Real Windows smoke tests remain outstanding.
