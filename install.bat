@@ -8,6 +8,21 @@ echo     FastDownloader Pro - 1-Click Installer
 echo  ======================================================
 echo.
 
+REM Review the bundled legal notice before any installation changes.
+if not exist "%~dp0DISCLAIMER.md" (
+    echo [!] Legal notice missing. Obtain the complete official package.
+    exit /b 1
+)
+type "%~dp0DISCLAIMER.md"
+echo.
+choice /C YN /N /M "Have you read and understood the legal notice? [Y/N] "
+if not errorlevel 1 exit /b 1
+if errorlevel 2 (
+    echo Installation declined. No installation changes were made.
+    exit /b 1
+)
+echo.
+
 REM 1. Compile FastDownloader.exe if not present
 if not exist "%~dp0FastDownloader.exe" (
     echo [*] Compiling FastDownloader Pro binary...
