@@ -1398,6 +1398,7 @@ namespace FastDownloader
 
         public bool ChangeAriaUri(string gid, string oldUrl, string newUrl, string cookies = null, string userAgent = null, string referer = null)
         {
+            if (!IsSafeDirectHandoff(newUrl, cookies, userAgent, referer)) return false;
             try
             {
                 SendAriaAction("aria2.pause", gid);
@@ -1959,8 +1960,26 @@ namespace FastDownloader
             }
         }
 
+        // Reject malformed direct HTTP handoffs before contacting the engine.
+        private static bool IsSafeDirectHandoff(string url, string cookies, string userAgent, string referer)
+        {
+            Uri uri;
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo)) return false;
+            foreach (string value in new string[] { url, cookies, userAgent, referer })
+            {
+                if (value == null) continue;
+                foreach (char c in value)
+                    if (c < 32 || c == 127) return false;
+            }
+            // Do not transmit browser session cookies over plaintext HTTP.
+            return string.IsNullOrEmpty(cookies) || uri.Scheme == Uri.UriSchemeHttps;
+        }
+
         public string AddAriaUri(string url, bool startNow, string cookies = null, string userAgent = null, string referer = null, string filename = null, string category = null, string customDir = null)
         {
+            if (!IsSafeDirectHandoff(url, cookies, userAgent, referer)) return null;
             // aria2 starts asynchronously. A new task can arrive before its RPC port is ready.
             // Bounded retries are safe here because a connection failure occurs before
             // aria2 can acknowledge the transfer. Do not retry after an ambiguous response.
