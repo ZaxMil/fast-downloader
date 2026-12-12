@@ -66,3 +66,13 @@ Every behavior change needs a failing regression case where practical, then pass
 - Dashboard pending responses exclude raw cookie and header values. The dashboard still exposes necessary task metadata and the other HTTP endpoints remain outside this gate.
 - Windows pipe round-trip and malformed-frame tests added, plus updated interception regression coverage. Current-revision CI and real browser integration are pending.
 - This is OS account-level isolation, not proof of the exact executable or protection against a malicious process running as the same Windows user. Native host/server identity verification, authenticated dashboard commands, direct-file credentials/redirect safety, release signatures, and real-world update migration remain open. Do not claim the full security gate is complete.
+
+## Candidate checkpoint — 2026-12-12
+
+- [x] Released baseline v0.1.32: main `470f41b5617f197929ee76c09d99be03ce85f9f9`; draft PR #34 reconciles legal PR #32, including bilingual local acknowledgment and installer wording. MIT rights preserved; legal review remains pending.
+- [x] Candidate `8dd8c46ef7f635d65f18f08b141f6906d17e7e69`: download regression run 48905367067 passed. Windows run 48905367078 failed at the real updater rehearsal because the unauthenticated GitHub release API returned a rate-limit error. No full Windows pass claimed.
+- [x] Revision `1d993db64a45f56dd08330e1376128355d341a47` removes that metadata dependency from the legacy rehearsal by pinning the published v0.1.31 executable SHA-256 (98622600dd3c67556ccf0f05b88dfebbf1f33721abb1002ea0c493bf84c9c6e1), verified against release metadata on 2026-12-12. The real executable download and digest check remain mandatory; no test skipped. This is a CI fixture pin, not production release signing.
+- [ ] Verify exact latest candidate CI, including legacy upgrade, rollback, Windows build, cross-platform and VPS checks; real PC smoke test still unavailable.
+- [ ] Reconcile branding PR #31; authenticated dashboard, direct-file credentials/redirects, signed updates, persistent queue/history, reliability and migration gates remain open.
+- [ ] Benchmark native prototypes and legacy Windows process tree; size, RAM, CPU and startup targets remain unverified.
+- [ ] No merge or publication until acceptance gates are met.
