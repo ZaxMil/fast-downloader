@@ -46,3 +46,12 @@ Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'htt
 Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'http://example.com/next', $true)) $false 'Downgrade loses probe headers'
 Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com/next', $false)) $false 'Trust cannot be restored after cross-origin redirect'
 Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://user@example.com/next', $true)) $false 'Userinfo destination loses probe headers'
+
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','sid=fixture','Agent','https://example.com/')) $true 'HTTPS cookie handoff accepted'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('http://example.com/file','','Agent','')) $true 'Public HTTP download accepted'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('http://example.com/file','sid=fixture','','')) $false 'Plaintext cookie handoff rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://user:pass@example.com/file','','','')) $false 'Embedded credentials rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('file:///C:/fixture','','','')) $false 'Non-HTTP destination rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file',"sid=fixture`r`nX-Test: injected",'','')) $false 'Cookie header injection rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','',"Agent`nX-Test: injected",'')) $false 'User agent injection rejected'
+Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','','',"ref`rX-Test: injected")) $false 'Referer injection rejected'
