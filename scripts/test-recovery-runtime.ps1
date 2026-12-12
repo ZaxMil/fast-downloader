@@ -37,3 +37,12 @@ $digestArgs = New-Object 'System.Object[]' 1
 $digestArgs[0] = $release.PSObject.BaseObject
 Assert-Equal ($digestMethod.Invoke($null, $digestArgs)) ('a' * 64) 'Official SHA-256 digest parsed'
 Write-Host 'PASS runtime logic tests; no network or user files accessed'
+
+$probe = $asm.GetType('FastDownloader.UrlProbeHelper', $true)
+$origin = [Uri]'https://example.com/file'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com/next', $true)) $true 'Same HTTPS origin retains probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://cdn.example.com/next', $true)) $false 'Sibling host loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com:8443/next', $true)) $false 'Different port loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'http://example.com/next', $true)) $false 'Downgrade loses probe headers'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://example.com/next', $false)) $false 'Trust cannot be restored after cross-origin redirect'
+Assert-Equal (Invoke-Helper $probe 'CanForwardProbeHeaders' @($origin, [Uri]'https://user@example.com/next', $true)) $false 'Userinfo destination loses probe headers'
