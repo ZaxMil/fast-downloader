@@ -260,3 +260,24 @@ assert.match(html.slice(applyStart, applyEnd), /AbortController/, 'UI status pol
   assert.equal(element('legalCloseButton').hidden,false);
   console.log('PASS: legal notice acknowledgment, decline, persistence, and Arabic review');
 }
+
+// Branding must remain a palette-only override, preserving semantic status colors.
+{
+  const paletteStart = html.indexOf('/* FluxGet brand palette');
+  const paletteEnd = html.indexOf('</style>', paletteStart);
+  assert.ok(paletteStart >= 0 && paletteEnd > paletteStart);
+  const palette = html.slice(paletteStart,paletteEnd).replace(/\/\*[\s\S]*?\*\//g,'');
+  const allowed = new Set(['background','color','border-color']);
+  for (const block of palette.matchAll(/\{([^{}]*)\}/g)) {
+    for (const declaration of block[1].split(';').map(s=>s.trim()).filter(Boolean)) {
+      const property = declaration.split(':')[0].trim();
+      assert.ok(property.startsWith('--flux-') || /^--(?:bg-|border-|text-|emerald|cyan|blue)/.test(property) || allowed.has(property), 'Unexpected branding property: '+property);
+    }
+  }
+  assert.match(palette,/--flux-success:#087A50/);
+  assert.match(palette,/--flux-success:#5AE2A5/);
+  assert.match(palette,/\.progress-fill\.error[^{}]*\{[^{}]*var\(--rose\)/);
+  assert.match(palette,/:root\[data-theme="light"\]/);
+  assert.match(palette,/:root:not\(\[data-theme="light"\]\)/);
+  console.log('PASS: FluxGet palette-only overrides and semantic colors');
+}
