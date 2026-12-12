@@ -55,3 +55,19 @@ Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('file:///C:/fixture'
 Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file',"sid=fixture`r`nX-Test: injected",'','')) $false 'Cookie header injection rejected'
 Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','',"Agent`nX-Test: injected",'')) $false 'User agent injection rejected'
 Assert-Equal (Invoke-Helper $engine 'IsSafeDirectHandoff' @('https://example.com/file','','',"ref`rX-Test: injected")) $false 'Referer injection rejected'
+
+# Refresh JSON-RPC errors must not be interpreted as successful HTTP responses.
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture","result":"gid"}','fixture')) 'gid' 'Refresh accepts matching result'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture","error":{"code":1,"message":"failed"}}','fixture')) $null 'Refresh rejects RPC error'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"other","result":"gid"}','fixture')) $null 'Refresh rejects mismatched response'
+Assert-Equal (Invoke-Helper $engine 'ReadRefreshRpcResult' @('{"id":"fixture"}','fixture')) $null 'Refresh rejects missing result'
+Assert-Equal (Invoke-Helper $engine 'RefreshRpcSucceeded' @('OK','gid')) $false 'Unexpected acknowledgment rejected'
+Assert-Equal (Invoke-Helper $engine 'RefreshRpcSucceeded' @('gid','gid')) $true 'Matching acknowledgment accepted'
+$counts = New-Object System.Collections.ArrayList
+[void]$counts.Add([int]1)
+[void]$counts.Add([int]0)
+$countArgs = New-Object 'System.Object[]' 1
+$countArgs[0] = $counts.PSObject.BaseObject
+Assert-Equal ($engine.GetMethod('RefreshUriAdded',$flags).Invoke($null,$countArgs)) $false 'No added URI is failure'
+$counts[1] = [int]1
+Assert-Equal ($engine.GetMethod('RefreshUriAdded',$flags).Invoke($null,$countArgs)) $true 'One added URI acknowledged'
