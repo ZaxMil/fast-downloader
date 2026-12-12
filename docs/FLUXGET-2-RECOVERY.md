@@ -90,3 +90,10 @@ Every behavior change needs a failing regression case where practical, then pass
 - [x] Direct metadata HEAD probes now manually follow at most five redirects; caller headers are sent only on the original HTTPS origin, never restored after a host, port or scheme change. Reject non-HTTP(S) and userinfo destinations before sending requests. HTTP-only authenticated metadata may now fall back to filename-only results; this is an intentional security tradeoff.
 - [x] Added compiled helper policy cases and source guards at `84fa2159cf195dee6ee19fb776d74b706c4ec960`; execution and live redirect fixture remain pending.
 - [ ] Actual aria2 transfers and refresh still need credential/redirect handling, authenticated dashboard commands, and integration tests. This is not full direct-download security or SSRF protection; no release or merge. Real Windows smoke tests remain outstanding.
+
+## Direct handoff validation checkpoint — 2026-12-12
+
+- [x] Exact metadata candidate `df542d9c555c7caf6186d7c0f93901f10aa05884`: download regression 48930478405 and Windows release assets 48930478419 passed. Cross-platform/VPS and real-PC evidence still outstanding.
+- [x] Direct aria2 add and refresh entrypoints reject malformed/non-HTTP(S) URLs, embedded userinfo, control characters in URL/cookie/user-agent/referer, and cookies on plaintext HTTP before engine RPC. Public HTTP downloads remain supported. HTTP authenticated downloads and non-HTTP schemes are intentionally rejected by this entrypoint; compatibility review remains required.
+- [x] Compiled helper regression cases added at `f440f63fba35b5b59f3c2ea6e637b6bb6d12f6f7`; new candidate execution pending.
+- [ ] This is input validation only: aria2 redirect forwarding, stale refresh headers, refresh RPC error handling and authenticated dashboard remain unresolved. Do not claim full credential isolation. No merge/release; real Windows smoke tests pending.
