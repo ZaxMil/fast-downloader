@@ -220,3 +220,64 @@ assert.match(html.slice(applyStart, applyEnd), /AbortController/, 'UI status pol
   assert(sawReconnecting, 'UI must transition from 0% to Reconnecting state when API disconnects');
   console.log('PASS: smart updater and restart lifecycle, rollback, status, and cookie encoding');
 })().catch((err) => { console.error(err); process.exit(1); });
+
+{
+  const start = html.indexOf('    // Keep legal acknowledgment versioned');
+  const end = html.indexOf('    // MODAL HELPERS', start);
+  assert.ok(start >= 0 && end > start, 'Legal notice helpers must exist');
+  const elements = new Map(), saved = new Map(), listeners = {};
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      textContent: '', checked: false, disabled: false, hidden: false, open: false,
+      showModal() { this.open = true; }, close() { this.open = false; },
+      addEventListener(type, callback) { listeners[type] = callback; }
+    });
+    return elements.get(id);
+  };
+  const context = vm.createContext({currentLang:'en', document:{getElementById:element},
+    closeAllMenus(){}, localStorage:{getItem:key=>saved.get(key), setItem:(key,value)=>saved.set(key,value)}});
+  vm.runInContext(html.slice(start,end),context);
+  context.initLegalNotice();
+  assert.equal(element('legalNoticeDialog').open,true);
+  assert.equal(element('legalAcceptButton').disabled,true);
+  context.acceptLegalNotice();
+  assert.equal(saved.size,0,'Unchecked notice must not be recorded');
+  let prevented=false;
+  listeners.cancel({preventDefault(){prevented=true;}});
+  assert.ok(prevented,'Required notice must not be bypassed via Escape');
+  context.declineLegalNotice();
+  assert.equal(element('legalNoticeDialog').open,true);
+  element('legalNoticeCheck').checked=true;
+  context.acceptLegalNotice();
+  assert.equal(element('legalNoticeDialog').open,false);
+  assert.equal(saved.size,1);
+  context.initLegalNotice();
+  assert.equal(element('legalNoticeDialog').open,false,'Accepted version must not prompt again');
+  context.currentLang='ar';
+  context.showLegalNotice(false);
+  assert.equal(element('legalNoticeDialog').dir,'rtl');
+  assert.equal(element('legalAcceptanceControls').hidden,true);
+  assert.equal(element('legalCloseButton').hidden,false);
+  console.log('PASS: legal notice acknowledgment, decline, persistence, and Arabic review');
+}
+
+// Branding must remain a palette-only override, preserving semantic status colors.
+{
+  const paletteStart = html.indexOf('/* FluxGet brand palette');
+  const paletteEnd = html.indexOf('</style>', paletteStart);
+  assert.ok(paletteStart >= 0 && paletteEnd > paletteStart);
+  const palette = html.slice(paletteStart,paletteEnd).replace(/\/\*[\s\S]*?\*\//g,'');
+  const allowed = new Set(['background','color','border-color']);
+  for (const block of palette.matchAll(/\{([^{}]*)\}/g)) {
+    for (const declaration of block[1].split(';').map(s=>s.trim()).filter(Boolean)) {
+      const property = declaration.split(':')[0].trim();
+      assert.ok(property.startsWith('--flux-') || /^--(?:bg-|border-|text-|emerald|cyan|blue)/.test(property) || allowed.has(property), 'Unexpected branding property: '+property);
+    }
+  }
+  assert.match(palette,/--flux-success:#087A50/);
+  assert.match(palette,/--flux-success:#5AE2A5/);
+  assert.match(palette,/\.progress-fill\.error[^{}]*\{[^{}]*var\(--rose\)/);
+  assert.match(palette,/:root\[data-theme="light"\]/);
+  assert.match(palette,/:root:not\(\[data-theme="light"\]\)/);
+  console.log('PASS: FluxGet palette-only overrides and semantic colors');
+}

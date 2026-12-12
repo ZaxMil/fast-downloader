@@ -882,7 +882,7 @@ namespace FastDownloader.Installer
             };
             TextBlock alertText = new TextBlock
             {
-                Text = "🛡️ Summary for Users: FastDownloader Pro is 100% free and open-source under the MIT License. It operates entirely locally on your device with zero telemetry and zero external data collection. You are responsible for ensuring that all downloads comply with copyright and platform terms.",
+                Text = "🛡️ Summary for Users: FastDownloader Pro is 100% free and open-source under the MIT License. It manages downloads on your device and connects to download sources and update services. You are responsible for ensuring that all downloads comply with copyright and platform terms.",
                 FontSize = 11,
                 Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
                 TextWrapping = TextWrapping.Wrap,
@@ -899,14 +899,14 @@ namespace FastDownloader.Installer
 
             AddLegalSection(doc, "2. ACCEPTABLE USE & LEGAL COMPLIANCE",
                 "FastDownloader Pro is a high-velocity network client and download acceleration utility designed to manage file transfers and media archival.\n\n" +
-                "• Permitted Usage: You may use FastDownloader Pro to download content that you own, open-access public datasets, free software distributions, and media for which you possess express copyright permission or licensing.\n\n" +
-                "• Prohibited Circumvention: FastDownloader Pro does NOT contain any technology designed to circumvent Digital Rights Management (DRM), encrypted media streams (such as Widevine, PlayReady, or FairPlay), or paywalled subscription services.\n\n" +
+                "• Permitted Usage: Only download content you are legally entitled to download, whether through ownership, permission, a license, or another lawful basis.\n\n" +
+                "• Prohibited Circumvention: FastDownloader Pro is not intended to bypass DRM, paywalls or unlawful access restrictions.\n\n" +
                 "• User Responsibility: You agree to comply with all applicable local, national, and international laws, regulations, and third-party Terms of Service when using this software.");
 
             AddLegalSection(doc, "3. PRIVACY & ZERO-TELEMETRY COMMITMENT",
-                "We are committed to absolute user privacy. FastDownloader Pro adheres to a strict Zero-Telemetry guarantee:\n\n" +
+                "FastDownloader Pro processes download tasks locally and contacts remote services as necessary to perform downloads and check updates:\n\n" +
                 "• 100% Local Processing: All communication between the desktop application and the companion browser extension is conducted exclusively through local loopback connections (127.0.0.1) and standard Windows Native Messaging pipes (stdin/stdout).\n\n" +
-                "• No Remote Tracking: FastDownloader Pro does NOT log, transmit, sell, or collect browsing history, file URLs, authentication credentials, or user identities.\n\n" +
+                "• No Remote Tracking: Download URLs and session information may be processed locally and sent to the relevant download source when required. See the bundled privacy notice for details.\n\n" +
                 "• No Advertising SDKs: There are no third-party analytic trackers, marketing beacons, or advertising SDKs bundled in this software.");
 
             AddLegalSection(doc, "4. THIRD-PARTY TRADEMARKS & NOTICES",
@@ -916,7 +916,7 @@ namespace FastDownloader.Installer
 
             AddLegalSection(doc, "5. DISCLAIMER OF WARRANTIES & LIMITATION OF LIABILITY",
                 "THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.\n\n" +
-                "IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, DATA LOSS, OR OTHER LIABILITY ARISING FROM THE USE OR INABILITY TO USE THIS SOFTWARE.");
+                "TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE AUTHORS, CONTRIBUTORS AND COPYRIGHT HOLDERS ARE NOT LIABLE FOR CLAIMS, DAMAGES, DATA LOSS OR OTHER LIABILITY ARISING FROM USE, MISUSE OR INABILITY TO USE THE SOFTWARE. NOTHING IN THIS NOTICE EXCLUDES LIABILITY THAT CANNOT LAWFULLY BE EXCLUDED OR RESTRICTS THE RIGHTS GRANTED BY THE MIT LICENSE.");
 
             sv.Content = doc;
             docCard.Child = sv;

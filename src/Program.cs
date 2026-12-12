@@ -679,49 +679,7 @@ namespace FastDownloader
 
             try
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "HEAD";
-                req.Timeout = 6000;
-                req.AllowAutoRedirect = true;
-                req.MaximumAutomaticRedirections = 5;
-
-                if (!string.IsNullOrEmpty(userAgent))
-                {
-                    req.UserAgent = userAgent;
-                }
-                else
-                {
-                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-                }
-
-                if (!string.IsNullOrEmpty(cookies))
-                {
-                    req.Headers[HttpRequestHeader.Cookie] = cookies;
-                }
-
-                if (customHeaders != null)
-                {
-                    foreach (var kvp in customHeaders)
-                    {
-                        try
-                        {
-                            if (kvp.Value != null)
-                            {
-                                string k = kvp.Key;
-                                string v = kvp.Value.ToString();
-                                if (string.Equals(k, "referer", StringComparison.OrdinalIgnoreCase)) req.Referer = v;
-                                else if (!string.Equals(k, "cookie", StringComparison.OrdinalIgnoreCase) &&
-                                         !string.Equals(k, "user-agent", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    req.Headers[k] = v;
-                                }
-                            }
-                        }
-                        catch { }
-                    }
-                }
-
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (HttpWebResponse resp = GetDirectProbeResponse(url, cookies, userAgent, customHeaders))
                 {
                     res.ok = true;
                     res.finalUrl = resp.ResponseUri.ToString();
@@ -809,6 +767,67 @@ namespace FastDownloader
                 res.category = "General";
                 return res;
             }
+        }
+
+        // Never forward caller-supplied headers after leaving the original HTTPS origin.
+        private static bool CanForwardProbeHeaders(Uri previous, Uri next, bool stillTrusted)
+        {
+            return stillTrusted && previous.Scheme == Uri.UriSchemeHttps &&
+                next.Scheme == Uri.UriSchemeHttps &&
+                string.Equals(previous.IdnHost, next.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                previous.Port == next.Port && string.IsNullOrEmpty(next.UserInfo);
+        }
+
+        private static HttpWebResponse GetDirectProbeResponse(string url, string cookies, string userAgent, Dictionary<string, object> customHeaders)
+        {
+            Uri current = new Uri(url);
+            bool trusted = current.Scheme == Uri.UriSchemeHttps;
+            for (int hop = 0; hop <= 5; hop++)
+            {
+                if ((current.Scheme != Uri.UriSchemeHttp && current.Scheme != Uri.UriSchemeHttps) ||
+                    !string.IsNullOrEmpty(current.UserInfo))
+                    throw new IOException("Unsupported probe destination.");
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(current);
+                req.Method = "HEAD";
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 6000;
+                req.AllowAutoRedirect = false;
+                req.UserAgent = trusted && !string.IsNullOrEmpty(userAgent) ? userAgent :
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
+                if (trusted)
+                {
+                    if (!string.IsNullOrEmpty(cookies)) req.Headers[HttpRequestHeader.Cookie] = cookies;
+                    if (customHeaders != null)
+                    {
+                        foreach (var kvp in customHeaders)
+                        {
+                            try
+                            {
+                                if (kvp.Value == null) continue;
+                                string k = kvp.Key;
+                                string v = kvp.Value.ToString();
+                                if (string.Equals(k, "referer", StringComparison.OrdinalIgnoreCase)) req.Referer = v;
+                                else if (!string.Equals(k, "cookie", StringComparison.OrdinalIgnoreCase) &&
+                                         !string.Equals(k, "user-agent", StringComparison.OrdinalIgnoreCase))
+                                    req.Headers[k] = v;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                HttpWebResponse response = (HttpWebResponse)req.GetResponse();
+                int status = (int)response.StatusCode;
+                if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                    return response;
+                string location;
+                using (response) { location = response.Headers["Location"]; }
+                Uri next;
+                if (hop == 5 || string.IsNullOrEmpty(location) || !Uri.TryCreate(current, location, out next))
+                    throw new IOException("Invalid or excessive probe redirects.");
+                trusted = CanForwardProbeHeaders(current, next, trusted);
+                current = next;
+            }
+            throw new IOException("Excessive probe redirects.");
         }
 
         public static string DetermineCategory(string filename, string contentType)
@@ -1377,22 +1396,65 @@ namespace FastDownloader
             }
         }
 
+        // Refresh must not report success merely because JSON-RPC returned HTTP 200.
+        private static object ReadRefreshRpcResult(string json, string id)
+        {
+            var reply = JsonHelper.ParseDict(json);
+            if (reply == null || reply.ContainsKey("error") || !reply.ContainsKey("id") ||
+                !object.Equals(reply["id"], id) || !reply.ContainsKey("result")) return null;
+            return reply["result"];
+        }
+
+        private static bool RefreshRpcSucceeded(object result, string expected)
+        {
+            return object.Equals(result, expected);
+        }
+
+        private static bool RefreshUriAdded(object result)
+        {
+            var counts = result as ArrayList;
+            return counts != null && counts.Count == 2 && object.Equals(counts[1], 1);
+        }
+
+        private object RefreshRpc(string method, params object[] args)
+        {
+            string id = Guid.NewGuid().ToString();
+            var parameters = new List<object> { "token:" + ariaRpcSecret };
+            parameters.AddRange(args);
+            var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.Timeout = 2500;
+            req.ReadWriteTimeout = 2500;
+            req.AllowAutoRedirect = false;
+            byte[] data = Encoding.UTF8.GetBytes(JsonHelper.Serialize(new { jsonrpc = "2.0", id = id, method = method, @params = parameters.ToArray() }));
+            req.ContentLength = data.Length;
+            using (var stream = req.GetRequestStream()) stream.Write(data, 0, data.Length);
+            using (var response = req.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream()))
+                return ReadRefreshRpcResult(reader.ReadToEnd(), id);
+        }
+
         public bool ChangeAriaUri(string gid, string oldUrl, string newUrl, string cookies = null, string userAgent = null, string referer = null)
         {
+            if (!IsSafeDirectHandoff(newUrl, cookies, userAgent, referer)) return false;
             try
             {
-                SendAriaAction("aria2.pause", gid);
+                if (!RefreshRpcSucceeded(RefreshRpc("aria2.forcePause", gid), gid)) return false;
+                bool paused = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    var status = RefreshRpc("aria2.tellStatus", gid) as Dictionary<string, object>;
+                    if (status == null || !status.ContainsKey("status")) return false;
+                    if (object.Equals(status["status"], "paused")) { paused = true; break; }
+                    if (!object.Equals(status["status"], "active") && !object.Equals(status["status"], "waiting")) return false;
+                    Thread.Sleep(200);
+                }
+                if (!paused) return false;
 
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
-                req.Method = "POST";
-                req.ContentType = "application/json";
                 var delUris = !string.IsNullOrEmpty(oldUrl) ? new string[] { oldUrl } : new string[0];
                 var addUris = new string[] { newUrl };
-                var payload = new { jsonrpc = "2.0", id = "changeUri", method = "aria2.changeUri", @params = new object[] { "token:" + ariaRpcSecret, gid, 1, delUris, addUris } };
-                byte[] data = Encoding.UTF8.GetBytes(JsonHelper.Serialize(payload));
-                req.ContentLength = data.Length;
-                using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
-                using (var resp = req.GetResponse()) { }
+                if (!RefreshUriAdded(RefreshRpc("aria2.changeUri", gid, 1, delUris, addUris))) return false;
 
                 var headers = new List<string>();
                 if (!string.IsNullOrEmpty(cookies)) headers.Add("Cookie: " + cookies);
@@ -1400,19 +1462,11 @@ namespace FastDownloader
                 if (!string.IsNullOrEmpty(referer)) headers.Add("Referer: " + referer);
                 if (headers.Count > 0)
                 {
-                    HttpWebRequest reqOpt = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
-                    reqOpt.Method = "POST";
-                    reqOpt.ContentType = "application/json";
                     var options = new Dictionary<string, object> { { "header", headers.ToArray() } };
-                    var optPayload = new { jsonrpc = "2.0", id = "changeOpt", method = "aria2.changeOption", @params = new object[] { "token:" + ariaRpcSecret, gid, options } };
-                    byte[] optData = Encoding.UTF8.GetBytes(JsonHelper.Serialize(optPayload));
-                    reqOpt.ContentLength = optData.Length;
-                    using (var s = reqOpt.GetRequestStream()) s.Write(optData, 0, optData.Length);
-                    using (var resp = reqOpt.GetResponse()) { }
+                    if (!RefreshRpcSucceeded(RefreshRpc("aria2.changeOption", gid, options), "OK")) return false;
                 }
 
-                SendAriaAction("aria2.unpause", gid);
-                return true;
+                return RefreshRpcSucceeded(RefreshRpc("aria2.unpause", gid), gid);
             }
             catch { }
             return false;
@@ -1940,8 +1994,26 @@ namespace FastDownloader
             }
         }
 
+        // Reject malformed direct HTTP handoffs before contacting the engine.
+        private static bool IsSafeDirectHandoff(string url, string cookies, string userAgent, string referer)
+        {
+            Uri uri;
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo)) return false;
+            foreach (string value in new string[] { url, cookies, userAgent, referer })
+            {
+                if (value == null) continue;
+                foreach (char c in value)
+                    if (c < 32 || c == 127) return false;
+            }
+            // Do not transmit browser session cookies over plaintext HTTP.
+            return string.IsNullOrEmpty(cookies) || uri.Scheme == Uri.UriSchemeHttps;
+        }
+
         public string AddAriaUri(string url, bool startNow, string cookies = null, string userAgent = null, string referer = null, string filename = null, string category = null, string customDir = null)
         {
+            if (!IsSafeDirectHandoff(url, cookies, userAgent, referer)) return null;
             // aria2 starts asynchronously. A new task can arrive before its RPC port is ready.
             // Bounded retries are safe here because a connection failure occurs before
             // aria2 can acknowledge the transfer. Do not retry after an ambiguous response.
@@ -6217,6 +6289,7 @@ namespace FastDownloader
                     var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
                     return JsonHelper.Serialize(refResult);
                 }
+                return JsonHelper.Serialize(new { ok = false, message = "Download address refresh failed. Retry from the original task." });
             }
             string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
             string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";

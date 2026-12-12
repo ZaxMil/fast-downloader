@@ -152,12 +152,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Updater listener race/rollback regression suit
 $legacyRoot = Join-Path $env:RUNNER_TEMP ('FluxGet-Legacy-Upgrade-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $legacyRoot -Force | Out-Null
 try {
-    $legacyRelease = Invoke-RestMethod -Uri 'https://api.github.com/repos/ZaxMil/fast-downloader/releases/tags/v0.1.31' -Headers @{ 'User-Agent' = 'FluxGet-Compatibility-CI'; 'Accept' = 'application/vnd.github+json' }
-    $legacyAsset = @($legacyRelease.assets | Where-Object { $_.name -eq 'FastDownloader.exe' })
-    if ($legacyAsset.Count -ne 1 -or $legacyAsset[0].digest -notmatch '^sha256:[a-fA-F0-9]{64}$') { throw 'Missing verified legacy Windows executable' }
+    # Pin the published v0.1.31 fixture independently of mutable release metadata.
+    $legacyDigest = '98622600dd3c67556ccf0f05b88dfebbf1f33721abb1002ea0c493bf84c9c6e1'
     $legacyExe = Join-Path $legacyRoot 'legacy-source.exe'
     Invoke-WebRequest -Uri 'https://github.com/ZaxMil/fast-downloader/releases/download/v0.1.31/FastDownloader.exe' -OutFile $legacyExe
-    if ((Get-FileHash $legacyExe -Algorithm SHA256).Hash -ine $legacyAsset[0].digest.Substring(7)) { throw 'Legacy executable digest mismatch' }
+    if ((Get-FileHash $legacyExe -Algorithm SHA256).Hash -ine $legacyDigest) { throw 'Legacy executable digest mismatch' }
     $extractScript = Join-Path $legacyRoot 'extract-helper.ps1'
     @'
 param([string]$SourceExe, [string]$Destination)
