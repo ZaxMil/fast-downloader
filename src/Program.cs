@@ -1396,23 +1396,65 @@ namespace FastDownloader
             }
         }
 
+        // Refresh must not report success merely because JSON-RPC returned HTTP 200.
+        private static object ReadRefreshRpcResult(string json, string id)
+        {
+            var reply = JsonHelper.ParseDict(json);
+            if (reply == null || reply.ContainsKey("error") || !reply.ContainsKey("id") ||
+                !object.Equals(reply["id"], id) || !reply.ContainsKey("result")) return null;
+            return reply["result"];
+        }
+
+        private static bool RefreshRpcSucceeded(object result, string expected)
+        {
+            return object.Equals(result, expected);
+        }
+
+        private static bool RefreshUriAdded(object result)
+        {
+            var counts = result as ArrayList;
+            return counts != null && counts.Count == 2 && object.Equals(counts[1], 1);
+        }
+
+        private object RefreshRpc(string method, params object[] args)
+        {
+            string id = Guid.NewGuid().ToString();
+            var parameters = new List<object> { "token:" + ariaRpcSecret };
+            parameters.AddRange(args);
+            var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.Timeout = 2500;
+            req.ReadWriteTimeout = 2500;
+            req.AllowAutoRedirect = false;
+            byte[] data = Encoding.UTF8.GetBytes(JsonHelper.Serialize(new { jsonrpc = "2.0", id = id, method = method, @params = parameters.ToArray() }));
+            req.ContentLength = data.Length;
+            using (var stream = req.GetRequestStream()) stream.Write(data, 0, data.Length);
+            using (var response = req.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream()))
+                return ReadRefreshRpcResult(reader.ReadToEnd(), id);
+        }
+
         public bool ChangeAriaUri(string gid, string oldUrl, string newUrl, string cookies = null, string userAgent = null, string referer = null)
         {
             if (!IsSafeDirectHandoff(newUrl, cookies, userAgent, referer)) return false;
             try
             {
-                SendAriaAction("aria2.pause", gid);
+                if (!RefreshRpcSucceeded(RefreshRpc("aria2.forcePause", gid), gid)) return false;
+                bool paused = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    var status = RefreshRpc("aria2.tellStatus", gid) as Dictionary<string, object>;
+                    if (status == null || !status.ContainsKey("status")) return false;
+                    if (object.Equals(status["status"], "paused")) { paused = true; break; }
+                    if (!object.Equals(status["status"], "active") && !object.Equals(status["status"], "waiting")) return false;
+                    Thread.Sleep(200);
+                }
+                if (!paused) return false;
 
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
-                req.Method = "POST";
-                req.ContentType = "application/json";
                 var delUris = !string.IsNullOrEmpty(oldUrl) ? new string[] { oldUrl } : new string[0];
                 var addUris = new string[] { newUrl };
-                var payload = new { jsonrpc = "2.0", id = "changeUri", method = "aria2.changeUri", @params = new object[] { "token:" + ariaRpcSecret, gid, 1, delUris, addUris } };
-                byte[] data = Encoding.UTF8.GetBytes(JsonHelper.Serialize(payload));
-                req.ContentLength = data.Length;
-                using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
-                using (var resp = req.GetResponse()) { }
+                if (!RefreshUriAdded(RefreshRpc("aria2.changeUri", gid, 1, delUris, addUris))) return false;
 
                 var headers = new List<string>();
                 if (!string.IsNullOrEmpty(cookies)) headers.Add("Cookie: " + cookies);
@@ -1420,19 +1462,11 @@ namespace FastDownloader
                 if (!string.IsNullOrEmpty(referer)) headers.Add("Referer: " + referer);
                 if (headers.Count > 0)
                 {
-                    HttpWebRequest reqOpt = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:6800/jsonrpc");
-                    reqOpt.Method = "POST";
-                    reqOpt.ContentType = "application/json";
                     var options = new Dictionary<string, object> { { "header", headers.ToArray() } };
-                    var optPayload = new { jsonrpc = "2.0", id = "changeOpt", method = "aria2.changeOption", @params = new object[] { "token:" + ariaRpcSecret, gid, options } };
-                    byte[] optData = Encoding.UTF8.GetBytes(JsonHelper.Serialize(optPayload));
-                    reqOpt.ContentLength = optData.Length;
-                    using (var s = reqOpt.GetRequestStream()) s.Write(optData, 0, optData.Length);
-                    using (var resp = reqOpt.GetResponse()) { }
+                    if (!RefreshRpcSucceeded(RefreshRpc("aria2.changeOption", gid, options), "OK")) return false;
                 }
 
-                SendAriaAction("aria2.unpause", gid);
-                return true;
+                return RefreshRpcSucceeded(RefreshRpc("aria2.unpause", gid), gid);
             }
             catch { }
             return false;
@@ -6255,6 +6289,7 @@ namespace FastDownloader
                     var refResult = new { ok = true, refreshed = true, gid = pendingRef.Gid, filename = pendingRef.Filename, message = "Download address successfully refreshed and resumed!" };
                     return JsonHelper.Serialize(refResult);
                 }
+                return JsonHelper.Serialize(new { ok = false, message = "Download address refresh failed. Retry from the original task." });
             }
             string url = data != null && data.ContainsKey("url") ? data["url"].ToString().Trim() : "";
             string title = data != null && data.ContainsKey("title") ? data["title"].ToString() : "";
